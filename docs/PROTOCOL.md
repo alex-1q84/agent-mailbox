@@ -54,10 +54,18 @@
 ## 处理与回信
 
 - 单常驻 worker 串行；认领 = `rename` 到 `inflight/`；重启时 `inflight/ → spool/`（at-least-once）。
-- 心跳：排队期每 N 秒 `{"status":"still_working","seq":0,"final":false}`；处理期 `seq:1`。
+- 心跳只有两档、**各一条**（`(msg_id, seq)` 是去重键，写"每 N 秒循环发"会和去重键打架）：
+  排队期 `seq:0`（已 ack 未认领；认领得快就根本不发）、处理期 `seq:1`（超过 `heartbeat_s` 才补）。
+  长任务中途最多多一条 `seq:1`，这是已知取舍。
 - 终态：每条带 `reply_to` 的来信**恰好一条** `final:true`（`replied` 或 `failed`）。心跳不得代替终态。
 - 回信信封：`msg_id = "<原 msg_id>#r<seq>"`，`in_reply_to = 原 msg_id`，连接 5s / 读 10s，重试 1 次；失败落 `undelivered/` 并计数。
 - **回信不回转**：命中任一判据（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status ∈ {replied,failed,still_working,delivery_failed}`）→ 只入账，不处理，不产生终态。漏判 = 无限乒乓。
+  守卫必须盖住**每一个会往外发信封的出口**，不只是处理入口：处理入口、排队心跳（`seq:0`）、
+  处理心跳（`seq:1`）、重启补偿（`reply-pending`）。只堵一处就会出现"日志里像守卫没生效"的假象——
+  实测事故是链式信在 spool 里等 90 秒，排队心跳绕过入口投了两次。
+  验收：投一条 `msg_id=<x>#r1` + `in_reply_to=<y>` + `reply_to=http://127.0.0.1:9/msg` 的链式信，
+  日志只应有 `recorded reply`，`reply attempt` 计数为 0。`reply-pending` 只给终态挂，
+  补偿时遇到 `in_reply_to` 含 `#r` 或 `final` 不为真的标记直接清掉。
 
 ## GET /health
 

@@ -1,4 +1,4 @@
-# FIXES：这套核心在上游基础上修的 8 个缺陷
+# FIXES：这套核心在上游基础上修的 9 个缺陷
 
 每一条都是**实测炸出来的**，不是推演。保留它们的原始现场，别"顺手简化"回去。
 
@@ -43,6 +43,26 @@
 
 `Timer.__init__` 只有 `interval / function / args / kwargs`。写 `Timer(..., daemon=True)` 会在
 **每个请求**上抛 `TypeError`。正确：先建对象再 `t.daemon = True`。
+
+## FIX#9 守卫只堵了处理入口，没堵心跳和补投
+
+铁律第 1 版只写在 `_process` 开头。实测（2026-12-02 21:20）：一条 `msg_id=<x>#r1` 的链式信投进来时
+worker 正忙，它在 `spool/` 里躺了 90 秒；`heartbeat_s` 一到，`queued_heartbeat` 的 Timer **绕过
+`_process`** 往对端给的死地址投了两次。等 worker 空下来认领它，守卫才生效——日志上看起来像"守卫没用"，
+其实是另一个出口没判。
+
+还有第二处：`mark_reply_pending` 当时不分 final，于是这条心跳留下的标记在下次重启时被
+`redeliver_pending` 又重投一遍。
+
+正确：
+
+- 判据抽成一个函数（`is_reply_envelope`），**四个出口共用**：`_process` 入口、排队心跳开头、
+  处理心跳、重启补偿；`_handle_msg` 对回信连 Timer 都不挂（重复投递也不挂）。
+- `reply-pending` **只给终态挂**；`redeliver_pending` 再兜一层：`in_reply_to` 含 `#r` 或
+  `final` 不为真 → 清标记、不投。
+
+验收：`msg_id=<x>#r1` + `in_reply_to=<y>` + `reply_to=http://127.0.0.1:9/msg`（死地址）→
+日志只有一行 `recorded reply`，`grep -c "reply attempt"` 为 0，`undelivered` 不变。
 
 ---
 

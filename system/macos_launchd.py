@@ -2,8 +2,10 @@
 
 踩过的两个坑（务必保留）：
 1. 主机名可能含非 ASCII，`HTTPServer.server_bind` 内部的 `socket.getfqdn()` 在 launchd
-   无 locale 时会抛 `TypeError: encoding of hostname failed` —— 核心已自实现 server_bind，
-   同时这里要求 plist 里写 `LANG=en_US.UTF-8` 兜底。
+   无 locale 时会抛 `TypeError: encoding of hostname failed`。
+   本仓目前的规避有两条：`bind_address()` 只返回 IP（不返回主机名）+ plist 里写 `LANG=en_US.UTF-8`。
+   **注意 core 还没有自实现 `server_bind`** —— 如果哪天要直接 bind 主机名，得先在 core 里补上，
+   否则这个异常还会回来。
 2. `Tailscale ip -4` 在非 GUI 会话**返回码 0 但 stdout 是错误文本**，必须用 ipaddress 校验。
 """
 from __future__ import annotations
