@@ -1,0 +1,9 @@
+config.json
+*.local.json
+data/
+logs/
+*.log
+human-inbox.jsonl
+__pycache__/
+*.pyc
+.venv/

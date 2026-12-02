@@ -1,0 +1,16 @@
+[project]
+name = "agent-mailbox"
+version = "1.1.0"
+description = "Mailbox for AI agents: deliver-and-forget with durable ACKs, attacable by client/system adapters"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+mailboxd = "bin.mailboxd:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["core", "system", "client", "bin"]
