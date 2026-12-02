@@ -24,6 +24,12 @@ curl -s -X POST http://127.0.0.1:8769/msg -H 'Content-Type: application/json' \
   -d '{"msg_id":"demo-m9x2k4a7-3f91c2ab","text":"hello","reply_to":"http://127.0.0.1:8799/msg"}'
 ```
 
+## 关于 `bind: "auto"`
+
+`auto` 会交给 **system adapter** 探测（优先 tailscale 地址，其次本机非环回）。
+注意：这样**只监听那个地址**，`127.0.0.1` 连不上是预期行为。要本机也能访问，就显式写
+`"bind": "0.0.0.0"`（安全性自负），或直接用探测到的 IP 访问 `/health`。
+
 ## 常驻
 
 - macOS：`system/macos_launchd.py` 生成 plist → `~/Library/LaunchAgents/`

@@ -11,8 +11,14 @@ import subprocess
 
 name = "pi_cli"
 
-PI = os.environ.get("MAILBOX_PI_BIN", "pi")
-WORKDIR = os.environ.get("MAILBOX_PI_WORKDIR") or os.path.expanduser("~")
+# options 由 bin 注入为 MAILBOX_OPT_<KEY>（见 client/__init__.py 的约定）；
+# 旧名 MAILBOX_PI_* 保留兜底，避免老配置静默失效。
+def _opt(key: str, fallback_env: str, default: str) -> str:
+    return (os.environ.get(f"MAILBOX_OPT_{key}") or os.environ.get(fallback_env) or default)
+
+
+PI = _opt("PI_BIN", "MAILBOX_PI_BIN", "pi")
+WORKDIR = _opt("PI_WORKDIR", "MAILBOX_PI_WORKDIR", os.path.expanduser("~"))
 MAX_TEXT = 60000
 MAX_REPLY = 20000
 TIMEOUT_MARGIN = 10
