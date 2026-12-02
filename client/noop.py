@@ -9,8 +9,7 @@ import os
 import time
 
 name = "noop"
-_QUEUE = (os.environ.get("MAILBOX_OPT_HUMAN_INBOX")
-          or os.environ.get("MAILBOX_HUMAN_INBOX") or "")
+_QUEUE = os.environ.get("MAILBOX_OPT_HUMAN_INBOX") or ""   # 唯一约定：MAILBOX_OPT_*
 
 
 def _queue_path() -> str:

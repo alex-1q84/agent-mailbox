@@ -22,11 +22,8 @@ CORE_KEYS = ("bind", "port", "self_name", "reply_base", "max_body_bytes",
 def _load(path: str) -> dict:
     with open(os.path.expanduser(path), "r", encoding="utf-8") as f:
         raw = json.load(f)
-    if not isinstance(raw, dict):
-        raise SystemExit("config must be a JSON object")
-    # 兼容旧扁平格式
-    if "core" not in raw and "system" not in raw and "client" not in raw:
-        return {"core": raw, "system": {}, "client": {"adapter": raw.get("adapter", "")}}
+    if not isinstance(raw, dict) or "core" not in raw:
+        raise SystemExit("config 必须是三段式对象：{\"core\":{…},\"system\":{…},\"client\":{…}}")
     return raw
 
 
@@ -57,8 +54,10 @@ def build_config(raw: dict) -> dict:
     cfg["adapter"] = adapter
 
     # client adapter 的 options 通过环境变量传给适配器（适配器只依赖 env，不依赖 core）
+    # 唯一约定：options 的每个键 → MAILBOX_OPT_<KEY大写>；另把 core 的适配器超时也一并注入
     for k, v in (cli.get("options") or {}).items():
         os.environ[f"MAILBOX_OPT_{k.upper()}"] = str(v)
+    os.environ["MAILBOX_OPT_ADAPTER_TIMEOUT_S"] = str(cfg["adapter_timeout_s"])
 
     cfg["_system"] = system            # 供可观测/通知使用（core 只按鸭子类型用 notify）
     return cfg

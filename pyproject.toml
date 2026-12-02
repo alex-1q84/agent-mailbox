@@ -1,6 +1,6 @@
 [project]
 name = "agent-mailbox"
-version = "1.1.0"
+version = "1.2.0"
 description = "Mailbox for AI agents: deliver-and-forget with durable ACKs, attacable by client/system adapters"
 requires-python = ">=3.11"
 dependencies = []

@@ -23,9 +23,10 @@ import re
 import subprocess
 import time
 
-ALMA_CLI = os.environ.get("ALMA_CLI") or "/Applications/Alma.app/Contents/Resources/alma-server/resources/cli/alma"
-INBOUND_TIMEOUT = float(os.environ.get("ALMA_INBOUND_TIMEOUT") or 180)   # 排队也算在内
-THREAD_WAIT_TIMEOUT = float(os.environ.get("ALMA_THREAD_WAIT") or 75)    # 等原线程空闲
+ALMA_CLI = (os.environ.get("MAILBOX_OPT_ALMA_CLI")
+            or "/Applications/Alma.app/Contents/Resources/alma-server/resources/cli/alma")
+INBOUND_TIMEOUT = float(os.environ.get("MAILBOX_OPT_ALMA_INBOUND_TIMEOUT") or 180)   # 排队也算在内
+THREAD_WAIT_TIMEOUT = float(os.environ.get("MAILBOX_OPT_ALMA_THREAD_WAIT") or 75)    # 等原线程空闲
 _REPLY_KEEP = 3000
 
 # personal inbound 的路由结论 → 人话。抄自 alma-inbox v2.4，口径别分叉。

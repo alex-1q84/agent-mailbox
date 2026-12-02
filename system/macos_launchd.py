@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import sys
 import subprocess
 
 name = "macos_launchd"
@@ -68,7 +69,7 @@ def notify(title: str, body: str) -> None:
 
 
 def service_template(cfg: dict) -> str:
-    py = os.environ.get("MAILBOX_PYTHON", "/usr/bin/python3")
+    py = cfg.get("python") or sys.executable    # 由调用方显式给，不读环境变量
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

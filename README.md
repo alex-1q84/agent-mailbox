@@ -30,6 +30,19 @@ curl -s -X POST http://127.0.0.1:8769/msg -H 'Content-Type: application/json' \
 注意：这样**只监听那个地址**，`127.0.0.1` 连不上是预期行为。要本机也能访问，就显式写
 `"bind": "0.0.0.0"`（安全性自负），或直接用探测到的 IP 访问 `/health`。
 
+## 配置注入：唯一约定
+
+`client.options` 的每个键由 `bin/` 注入为环境变量 **`MAILBOX_OPT_<KEY大写>`**：
+
+| config | 环境变量 |
+| --- | --- |
+| `options.pi_workdir` | `MAILBOX_OPT_PI_WORKDIR` |
+| `options.human_inbox` | `MAILBOX_OPT_HUMAN_INBOX` |
+| `options.alma_cli` | `MAILBOX_OPT_ALMA_CLI` |
+| （由 core 注入）`adapter_timeout_s` | `MAILBOX_OPT_ADAPTER_TIMEOUT_S` |
+
+**规矩**：适配器只读 `MAILBOX_OPT_*`，不自创变量名、不保留旧名兜底。项目刚发布，宁可改配置也不要留双轨。
+
 ## 常驻
 
 - macOS：`system/macos_launchd.py` 生成 plist → `~/Library/LaunchAgents/`

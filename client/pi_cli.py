@@ -11,14 +11,13 @@ import subprocess
 
 name = "pi_cli"
 
-# options 由 bin 注入为 MAILBOX_OPT_<KEY>（见 client/__init__.py 的约定）；
-# 旧名 MAILBOX_PI_* 保留兜底，避免老配置静默失效。
-def _opt(key: str, fallback_env: str, default: str) -> str:
-    return (os.environ.get(f"MAILBOX_OPT_{key}") or os.environ.get(fallback_env) or default)
+# 唯一约定：bin 把 client.options 注入为 MAILBOX_OPT_<KEY大写>（见 client/__init__.py）。
+def _opt(key: str, default: str) -> str:
+    return os.environ.get(f"MAILBOX_OPT_{key}") or default
 
 
-PI = _opt("PI_BIN", "MAILBOX_PI_BIN", "pi")
-WORKDIR = _opt("PI_WORKDIR", "MAILBOX_PI_WORKDIR", os.path.expanduser("~"))
+PI = _opt("PI_BIN", "pi")
+WORKDIR = _opt("PI_WORKDIR", os.path.expanduser("~"))
 MAX_TEXT = 60000
 MAX_REPLY = 20000
 TIMEOUT_MARGIN = 10
@@ -38,7 +37,7 @@ def _prompt(envelope: dict) -> str:
 
 
 def handle(envelope: dict) -> tuple[str, str, str]:
-    timeout = float(os.environ.get("MAILBOXD_ADAPTER_TIMEOUT_S") or 300) - TIMEOUT_MARGIN
+    timeout = float(_opt("ADAPTER_TIMEOUT_S", "300")) - TIMEOUT_MARGIN
     try:
         out = subprocess.run([PI, "-p", _prompt(envelope)], cwd=WORKDIR,
                              capture_output=True, text=True, timeout=max(30.0, timeout))

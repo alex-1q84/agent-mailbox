@@ -16,6 +16,6 @@
 #   bin/mailboxd.py 把 client.options 里的每个键注入为环境变量：
 #     options.pi_workdir  ->  MAILBOX_OPT_PI_WORKDIR   （键名转大写）
 #   适配器必须按这个约定读，不要自创变量名。
-#   2026-12-02 踩过：bin 写 MAILBOX_OPT_*，适配器读 MAILBOX_PI_*，
-#   options 静默失效（由小八发现）。
+#   规矩：适配器只读 MAILBOX_OPT_*，不得自创变量名，也不保留旧名兜底
+#   （2026-12-02 曾因 bin 写 MAILBOX_OPT_*、适配器读 MAILBOX_PI_* 导致 options 静默失效）。
 # ---------------------------------------------------------------------------
