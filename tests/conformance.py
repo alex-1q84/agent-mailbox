@@ -55,7 +55,9 @@ def get_json(url: str, timeout: float = 10) -> tuple[int, dict]:
 
 
 def run(name: str, url: str) -> dict:
-    stamp = f"{int(time.time())}"
+    # 唯一性要求：只用秒级时间戳时，连续两次运行可能落在同一秒 → 第二次的 msg_id 早已存在
+    # → 全部判 duplicate（stored=0），看起来像"服务端幂等坏了"。必须是秒 + pid + 随机。
+    stamp = f"{int(time.time())}-{os.getpid()}-{os.urandom(2).hex()}"
     mid = f"conf-{name}-{stamp}"
     out: dict = {"name": name, "url": url, "checks": {}}
 
