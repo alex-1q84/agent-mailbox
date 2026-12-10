@@ -180,7 +180,10 @@ def main() -> int:
         check("7 seq 负数 → 400 bad_seq",
               code == 400 and body.get("code") == "bad_seq", f"{code} {body}")
         code, body = post(url, {"msg_id": "fid-7", "text": "x", "seq": "2"})
-        check("7 seq 字符串 → 400 bad_seq",
+        check("7 seq 的数字字符串被容忍成整数",
+              code == 200 and stored("fid-7").get("seq") == 2, f"{code} {body}")
+        code, body = post(url, {"msg_id": "fid-7b", "text": "x", "seq": "abc"})
+        check("7 seq 非数字字符串 → 400 bad_seq",
               code == 400 and body.get("code") == "bad_seq", f"{code} {body}")
         # 普通来信不该被伪造出 final
         code, body = post(url, {"msg_id": "fid-8", "text": "普通信"})
