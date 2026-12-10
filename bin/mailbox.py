@@ -123,11 +123,12 @@ def cmd_reply(cfg: dict, args) -> int:
 
     store = core.Store(cfg["data_dir"])
     rec = _marker(store, args.msg_id)
-    if not rec:
-        return _die(f"没有 {args.msg_id} 的受理记录（可能已回答过，或不是本端的信）")
-    reply_to = str(rec.get("reply_to") or "")
+    if not rec and not getattr(args, "to", None):
+        return _die(f"没有 {args.msg_id} 的受理记录（可能已被别的回合 ack 掉、已回答过，或不是本端的信）。\n"
+                    f"  标记丢了也能回：加 --to <对端 reply_to> 直接发。")
+    reply_to = str((rec.get("reply_to") or "") or (getattr(args, "to", None) or ""))
     if not reply_to:
-        return _die(f"{args.msg_id} 的信封没有 reply_to，无法回信", 3)
+        return _die(f"{args.msg_id} 的信封没有 reply_to，无法回信（可用 --to 手动指定）", 3)
     text = _read_text(args.text, "回复正文")
     if not text.strip():
         return _die("回复正文为空", 2)
@@ -136,7 +137,7 @@ def cmd_reply(cfg: dict, args) -> int:
     env = {
         "msg_id": new_id,
         "in_reply_to": args.msg_id,
-        "thread": str(rec.get("thread") or args.msg_id),
+        "thread": str(rec.get("thread") or getattr(args, "thread", None) or args.msg_id),
         "from": cfg["self_name"],
         "reply_to": cfg.get("reply_base", ""),
         "text": text,
@@ -156,11 +157,12 @@ def cmd_skip(cfg: dict, args) -> int:
 
     store = core.Store(cfg["data_dir"])
     rec = _marker(store, args.msg_id)
-    if not rec:
-        return _die(f"没有 {args.msg_id} 的受理记录（可能已回答过，或不是本端的信）")
-    reply_to = str(rec.get("reply_to") or "")
+    if not rec and not getattr(args, "to", None):
+        return _die(f"没有 {args.msg_id} 的受理记录（可能已被别的回合 ack 掉、已回答过，或不是本端的信）。\n"
+                    f"  标记丢了也能回：加 --to <对端 reply_to> 直接发。")
+    reply_to = str((rec.get("reply_to") or "") or (getattr(args, "to", None) or ""))
     if not reply_to:
-        return _die(f"{args.msg_id} 的信封没有 reply_to，无法回信", 3)
+        return _die(f"{args.msg_id} 的信封没有 reply_to，无法回信（可用 --to 手动指定）", 3)
     reason = _read_text(args.reason, "跳过理由").strip()
     if not reason:
         return _die("skip 必须给 reason —— 没有理由的跳过等于沉默", 2)
@@ -169,7 +171,7 @@ def cmd_skip(cfg: dict, args) -> int:
     env = {
         "msg_id": new_id,
         "in_reply_to": args.msg_id,
-        "thread": str(rec.get("thread") or args.msg_id),
+        "thread": str(rec.get("thread") or getattr(args, "thread", None) or args.msg_id),
         "from": cfg["self_name"],
         "reply_to": cfg.get("reply_base", ""),
         "status": "skipped",
@@ -230,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--msg-id", required=True)
     p.add_argument("--text", help="回复正文；省略则读 stdin")
     p.add_argument("--new-msg-id", help="自定义新 msg_id（默认自动生成）")
+    p.add_argument("--to", help="对端 reply_to（本端 accepted 标记丢了时用）")
+    p.add_argument("--thread", help="会话链（标记丢了时用；默认取 msg-id）")
     p.set_defaults(fn=cmd_reply)
 
     p = sub.add_parser("skip", parents=[common], help="决定不答（发 status=skipped，必带 reason）")
@@ -237,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reason", help="为什么跳过；省略则读 stdin")
     p.add_argument("--text", help="附带说明；默认「已读，决定不回答。」")
     p.add_argument("--new-msg-id")
+    p.add_argument("--to", help="对端 reply_to（本端 accepted 标记丢了时用）")
+    p.add_argument("--thread", help="会话链（标记丢了时用）")
     p.set_defaults(fn=cmd_skip)
 
     p = sub.add_parser("ack", parents=[common], help="已读、无需答复（只清标记，不发消息）")

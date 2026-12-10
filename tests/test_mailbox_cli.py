@@ -226,6 +226,19 @@ def main() -> int:
         code, out = cli(cfg_path, "ack", "--msg-id", legacy_id)
         check("11 旧标记可以 ack 掉", code == 0 and not os.path.exists(legacy_path), out[:160])
 
+        # ---------- 标记丢了也能回（小玛 实战踩到：多回合共用 data_dir 时标记会被 ack 掉） ----------
+        decoy2 = Decoy()
+        code, out = cli(cfg_path, "reply", "--msg-id", "marker-gone-1",
+                        "--text", "标记丢了也回得来", "--to", decoy2.url, "--thread", "th-gone")
+        check("12 无标记 + --to 仍能回", code == 0, f"exit={code} {out[:200]}")
+        got = wait_for(lambda: decoy2.finals_for("marker-gone-1"))
+        env = (got or [{}])[0]
+        check("12 无标记时信封仍合规",
+              env.get("in_reply_to") == "marker-gone-1" and env.get("thread") == "th-gone",
+              str(env)[:200])
+        code, out = cli(cfg_path, "reply", "--msg-id", "marker-gone-2", "--text", "x")
+        check("12 无标记又无 --to 时提示 --to", code == 2 and "--to" in out, out[:200])
+
         # ---------- 边界 ----------
         code, out = cli(cfg_path, "reply", "--msg-id", "不存在的信", "--text", "x")
         check("8 对未知 msg_id 的 reply 拒（exit 2）", code == 2, f"{code} {out[:160]}")
