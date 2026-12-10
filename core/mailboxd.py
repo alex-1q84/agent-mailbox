@@ -340,20 +340,31 @@ def _self_reply_to(raw, own_base: str) -> str:
     return url
 
 
-def is_reply_envelope(env: dict) -> bool:
-    """L1 铁律：这封信是不是「对某条来信的回答」。三条判据任一命中即是。
+def reply_guard_reason(env: dict) -> str:
+    """返回命中的铁律判据：`in_reply_to` / `#r` / `status`；未命中返回空串。
 
     判据不能只有一条：实测三种形态都出现过 ——
       * 带 in_reply_to（标准）；
       * 只把 `#r<seq>` 挂在 msg_id 上（回信 id = <原 id>#r<seq>）；
       * 只带 status 不带 in_reply_to（适配器/中转层拼的信）。
     漏一条就是回音壁：两个都不带守卫的端点凑一起，几分钟几百条。
+
+    单独抠出「命中的是哪一条」只为一件事：**status 单独命中多半是误判**（一封普通正文信
+    只要误带 `status: replied` 就会被当成回信、静默丢掉），调用方要能据此喊一声，
+    而不是所有情况都打同一行 INFO 让人分不清（issue #6）。
     """
-    mid = str(env.get("msg_id") or "")
-    status = str(env.get("status") or "").strip().lower()
-    return bool(str(env.get("in_reply_to") or "").strip()
-                or "#r" in mid
-                or status in REPLY_STATUSES)
+    if str(env.get("in_reply_to") or "").strip():
+        return "in_reply_to"
+    if "#r" in str(env.get("msg_id") or ""):
+        return "#r"
+    if str(env.get("status") or "").strip().lower() in REPLY_STATUSES:
+        return "status"
+    return ""
+
+
+def is_reply_envelope(env: dict) -> bool:
+    """L1 铁律：这封信是不是「对某条来信的回答」。三条判据任一命中即是。"""
+    return bool(reply_guard_reason(env))
 
 
 def _http_url(v) -> str:
@@ -525,9 +536,18 @@ class Worker(threading.Thread):
         #
         # 但「不处理」不等于「看不见」：只进 processed/ 等于把答案藏起来，任何
         # client adapter 都读不到。所以先把回信镜像到 replies.jsonl 再 finish。
-        if is_reply_envelope(env):
+        guard = reply_guard_reason(env)
+        if guard:
             log.info("recorded reply (no re-processing) msg_id=%s in_reply_to=%s status=%s",
                      msg_id, env.get("in_reply_to"), env.get("status") or "-")
+            if guard == "status":
+                # issue #6：这条判据单独命中时，来信可能只是一封**误带 status 的普通正文信**——
+                # 它不会交给 adapter、不会产生终态，发信方永远等不到结果，而日志里一切正常。
+                # 不在这里改语义（判据 3 是实测里真实存在过的回信形态，砍了会重开回音壁），
+                # 只让它不再静默：看到这行就去核一下来信是不是该被处理。
+                log.warning("reply guard matched ONLY on status msg_id=%s status=%s "
+                            "from=%s — 普通正文信误带 status 时会被静默吞掉，见 issue #6",
+                            msg_id, env.get("status"), env.get("from") or "-")
             self.store.append_reply(env)
             self.store.finish(inflight_path)
             self._current = None

@@ -178,6 +178,16 @@ def main() -> int:
         health = json.loads(urllib.request.urlopen(url.replace("/msg", "/health"), timeout=5).read().decode())
         check("4 /health 干净", health["ok"] and health["pending"] == 0 and health["undelivered"] == 0,
               json.dumps(health, ensure_ascii=False))
+
+        # ---------- 5) 判据抽取 + status 单独命中要留 WARNING（issue #6）----------
+        check("5 reply_guard_reason 三条判据各自认对",
+              core.reply_guard_reason({"msg_id": "a", "in_reply_to": "z"}) == "in_reply_to"
+              and core.reply_guard_reason({"msg_id": "a#r1"}) == "#r"
+              and core.reply_guard_reason({"msg_id": "a", "status": "still_working"}) == "status"
+              and core.reply_guard_reason({"msg_id": "a", "text": "x"}) == "")
+        # in_reply_to 与 status 同时存在时不该报「仅 status」
+        check("5 同时命中两条时不误报 status",
+              core.reply_guard_reason({"msg_id": "a#r1", "status": "replied"}) == "#r")
     finally:
         srv.shutdown()
         srv.worker.stop()
