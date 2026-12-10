@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.1+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.2+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -843,7 +843,7 @@ class Handler(BaseHTTPRequestHandler):
             # 给自己回信永远没有意义，但代价很大：每条来信会额外产生 2 条回信
             # （seq:0 心跳 + seq:2 终态）又投回本队列。worker 是单线程串行 dispatch，
             # 一次 14 条用例就会让队列涨到 3 倍、排十几分钟（2026-12-02 23:08 实测 34 条积压）。
-            "reply_to": _self_reply_to(fields.get("reply_to"), srv.cfg["reply_base"]),
+            "reply_to": _self_reply_to(fields.get("reply_to"), srv.cfg.get("reply_base", "")),
             "from": fields.get("from") or "external",
             "ts": fields.get("ts") or iso_now(),
             "received_at": iso_now(),
