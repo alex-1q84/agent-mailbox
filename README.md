@@ -64,7 +64,7 @@ def handle(envelope: dict) -> tuple[str, str, str]:
 MAILBOX_PEERS="a=http://host-a/msg,b=http://host-b/msg" python3 tests/conformance.py
 ```
 
-另有一条本地自测 `tests/test_replies_mirror.py`（不跨机：起一个临时实例，验回信只镜像、不交给 adapter）。
+另有两条本地自测（都不跨机，起临时实例）：`tests/test_replies_mirror.py`（回信只镜像、不交给 adapter）、`tests/test_self_reply.py`（reply_to 指向自己时不放大）。
 
 14 条用例覆盖：首次投递/幂等/空正文/未知字段/时延/并发幂等/msg_id 三规/校验顺序/0x7F//health 五字段/协议版本一致。
 
