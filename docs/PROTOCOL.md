@@ -14,6 +14,7 @@
 | `from` / `origin` | 否 | 发信人；`via` 记中转 |
 | `subject` | 否 | 主题 |
 | `in_reply_to` | 否 | 若为回信，填被回消息的 `msg_id` |
+| `thread` | 否 | **会话链标识**（issue #10）。缺省时收信端必须推导：有 `in_reply_to` 就继承父信，否则等于自己的 `msg_id`。与 `msg_id` 同规则（1–128，无 `/` `\` 与控制字符）。**不参与 `seen/` 去重键** |
 
 **校验顺序固定**：`msg_id` → `text` → 其余。「缺 id 又空正文」必须报 `missing_msg_id`。
 
@@ -39,6 +40,8 @@
 | `bad_json` | 400 | 非 JSON 或不是对象 |
 | `payload_too_large` | 413 | 超过 body 上限（默认 256 KiB） |
 | `method_not_allowed` | 405 | 非 POST（回 JSON，不回 HTML） |
+| `bad_thread` | 400 | `thread` 超长或含禁用字符 |
+| `bad_status_without_ref` | 400 | 带已知 `status`，却既无 `in_reply_to`、`msg_id` 也不含 `#r` —— 「自称是回信却不知道在回什么」 |
 
 ## 落盘（唯一原子闸门，顺序写死）
 
@@ -57,7 +60,20 @@
 - 心跳只有两档、**各一条**（`(msg_id, seq)` 是去重键，写"每 N 秒循环发"会和去重键打架）：
   排队期 `seq:0`（已 ack 未认领；认领得快就根本不发）、处理期 `seq:1`（超过 `heartbeat_s` 才补）。
   长任务中途最多多一条 `seq:1`，这是已知取舍。
-- 终态：每条带 `reply_to` 的来信**恰好一条** `final:true`（`replied` 或 `failed`）。心跳不得代替终态。
+- 终态：每条带 `reply_to` 的来信**恰好一条** `final:true`。值域（issue #11）：
+
+  | status | 语义 |
+  | --- | --- |
+  | `replied` | 这是**答案** |
+  | `failed` | 没答成、不应再等；必带 `reason` |
+  | `accepted` | **已交给 agent，它会回或会自己决定不回。这不是答案。** |
+  | `skipped` | agent 主动决定不处理；必带 `reason` |
+
+  硬约束：`accepted` 不得用来掩盖失败（交付不了必须报 `failed`）；
+  `accepted` 之后必须有下文（一条带 `in_reply_to` 的普通消息，或 `skipped`）；
+  `skipped` 必须是主动发出的动作，**不许沉默**。心跳不得代替终态。
+- `accepted` / `skipped` 的回信信封**必须**带 `in_reply_to`（或 `#r` 形态的 `msg_id`）——
+  不能指望 `status` 判据兜底：在 1.5 老端，`status` 判据对这两个新值是**死的**（2026-12-10 小八实测）。
 - 回信信封：`msg_id = "<原 msg_id>#r<seq>"`，`in_reply_to = 原 msg_id`，连接 5s / 读 10s，重试 1 次；失败落 `undelivered/` 并计数。
 - **回信不回转**：命中任一判据（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status ∈ {replied,failed,still_working,delivery_failed}`）→ 只入账，不处理，不产生终态。漏判 = 无限乒乓。
 

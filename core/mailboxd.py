@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.2+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.3+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -46,7 +46,19 @@ MAX_BODY_BYTES = 262144                    # L1: body 上限
 SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 BAD_MSG_ID_CHARS = set(chr(c) for c in range(0x00, 0x20)) | {chr(0x7F)} | {"/", "\\"}
 # 回信信封才会带的 status：命中即视为「这是对某条来信的回答」，不得再处理
-REPLY_STATUSES = {"replied", "failed", "still_working", "delivery_failed"}
+REPLY_STATUSES = {"replied", "failed", "still_working", "delivery_failed",
+                  "accepted", "skipped",
+                  # 「受理」与「主动跳过」两个新终态（issue #11）也属于回信信封的值域。
+                  # 放进这个集合有两个作用：① 它们同样是「回信」，必须被守卫挡住；
+                  # ② 「裸 status」校验要用它判断「这是不是一个已知的 status 值」。
+                  }
+# 适配器允许返回的终态（issue #11）：replied/failed 之外，
+#   accepted —— 已交给 agent，它会回或会自己决定不回；**这不是答案**。
+#   skipped  —— agent 主动决定不处理，必带 reason。
+ADAPTER_FINAL_STATUSES = {"replied", "failed", "accepted", "skipped"}
+# 「没有上下文引用却带着 status 的来信」= 自称是回信却不知道在回什么。
+# 这种信封在任何版本的协议里都没有合法语义，而它恰好能击穿老端的守卫（2026-12-10 小八实测）。
+STATUS_REQUIRES_REF = REPLY_STATUSES - {"still_working"}
 HEARTBEAT_SEQ_QUEUED = 0
 HEARTBEAT_SEQ_RUNNING = 1
 FINAL_SEQ = 2
@@ -203,6 +215,20 @@ class Store:
             os.rename(inflight_path, dst)
         except FileNotFoundError:
             pass
+
+    # -- 会话链（issue #10）-----------------------------------------------------
+    def lookup_thread(self, msg_id: str) -> str:
+        """查某条已收消息的 thread。用于「回信继承父信 thread」的推导。
+
+        查不到就返回空串 —— 调用方必须自己兜底（用 in_reply_to 当 thread），
+        绝不能因为查不到就留空：thread 是适配器选会话的唯一依据。
+        """
+        path = os.path.join(self.seen, self.safe_name(msg_id) + ".json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return str(json.load(f).get("thread") or "")
+        except Exception:
+            return ""
 
     # -- 回信可见性 --------------------------------------------------------------
     def append_reply(self, envelope: dict) -> None:
@@ -401,13 +427,23 @@ def validate_message(body: dict) -> tuple[dict | None, tuple[int, dict] | None]:
     #     （实测见 Cindy 侧 mailboxd.stderr.log 里 #r1#r1#r1… 疯长）。
     #   * subject/source 是宿主无关的信封语义，适配器要用；丢了等于每次投递都掉信息。
     fields = {"msg_id": msg_id, "text": t}
-    for k in ("reply_to", "from", "ts", "in_reply_to", "subject", "source", "status"):
+    for k in ("reply_to", "from", "ts", "in_reply_to", "subject", "source", "status", "thread"):
         if k in body:
             v = body[k]
             if isinstance(v, str):
                 fields[k] = v
             elif k != "ts":
                 fields[k] = ""
+
+    # 4) thread（issue #10）：可选，但一旦给了就必须是合法标识符。
+    #    与 msg_id 同规则（长度 + 禁用字符），避免它被当成路径或日志注入的载体。
+    th = str(fields.get("thread") or "").strip()
+    if th:
+        if len(th) > 128 or any(c in BAD_MSG_ID_CHARS for c in th):
+            return None, (400, {"ok": False, "code": "bad_thread"})
+        fields["thread"] = th
+    else:
+        fields.pop("thread", None)
     return fields, None
 
 
@@ -564,7 +600,17 @@ class Worker(threading.Thread):
                 status, text, reason = self.runner.run(env)
             finally:
                 ticker_stop.set()
-            self._send_final(msg_id, env, status, text, reason)
+            # issue #11：适配器只允许返回 4 个终态。老适配器只认识 replied/failed，
+            # 新适配器多出 accepted（已交给 agent、尚无回答）与 skipped（主动跳过）。
+            # 未知值一律降级成 failed —— 宁可报错，也不能让一个不认识的状态被对端当答案。
+            st = str(status or "").strip().lower()
+            if st not in ADAPTER_FINAL_STATUSES:
+                log.warning("adapter returned unknown status %r for %s, treated as failed", status, msg_id)
+                st, text, reason = "failed", (text or ""), (reason or "adapter_bad_status")
+            # skipped 必须给理由（issue #11 硬约束 3）：没有理由的「跳过」等于沉默。
+            if st == "skipped" and not str(reason or "").strip():
+                reason = "skipped_without_reason"
+            self._send_final(msg_id, env, st, text, reason)
         except Exception:
             log.exception("process failed for %s", msg_id)
             try:
@@ -668,8 +714,9 @@ class Worker(threading.Thread):
 
     def _send_final(self, msg_id: str, env: dict, status: str, text: str, reason: str) -> None:
         payload = {"status": status, "final": True, "seq": FINAL_SEQ, "text": text}
-        if status == "failed":
-            payload["reason"] = reason or "adapter_error"
+        # failed 与 skipped 都必须给人一个理由（issue #11 硬约束 2/3）
+        if status in ("failed", "skipped"):
+            payload["reason"] = reason or ("adapter_error" if status == "failed" else "skipped_without_reason")
         self._send_reply_envelope(msg_id, env, FINAL_SEQ, final=True, status=status, text=text, reason=reason)
 
     def _send_reply_envelope(self, orig_msg_id: str, env: dict, seq: int, *, final: bool,
@@ -682,6 +729,9 @@ class Worker(threading.Thread):
         envelope = {
             "msg_id": key,
             "in_reply_to": orig_msg_id,
+            # issue #10 规则 3：回信必须带 thread，且与被回的消息一致。
+            # 它是收信端选会话的唯一依据，缺了就等于让对端每封信开新会话。
+            "thread": str(env.get("thread") or orig_msg_id),
             "from": self.cfg["self_name"],
             "reply_to": self.cfg["reply_base"],
             "status": status,
@@ -873,6 +923,31 @@ class Handler(BaseHTTPRequestHandler):
             "source": fields.get("source") or "",
             "status": fields.get("status") or "",
         }
+
+        # 裸 status 校验（issue #11）：带已知终态/心跳 status，却既没有 in_reply_to、
+        # msg_id 也不含 `#r` —— 这是一封「自称是回信、却不知道在回什么」的信。
+        # 交给适配器就会被当成普通来信处理，等于给回音壁留了一道后门
+        # （2026-12-10 小八在 1.5 老端实测：这种形态三条判据全落空，直接进了 adapter）。
+        st = envelope["status"].strip().lower()
+        if st and st in STATUS_REQUIRES_REF and not envelope["in_reply_to"] and "#r" not in msg_id:
+            log.warning("rejecting bare status without context ref msg_id=%s status=%s from=%s",
+                        msg_id, st, envelope["from"])
+            self._json(400, {"ok": False, "code": "bad_status_without_ref"})
+            return
+
+        # thread（issue #10）：显式 > 继承 > 自身。
+        #   * 回信必须继承父信的 thread（一条链一个 thread）；
+        #   * 父信查不到（比如对端刚重启、seen 被清理）就用 in_reply_to 兜底，
+        #     宁可链头认错也不能留空 —— 空 thread 会让适配器每封信都开新会话。
+        explicit_thread = str(fields.get("thread") or "")
+        derived_thread = ""
+        if envelope["in_reply_to"]:
+            derived_thread = srv.store.lookup_thread(envelope["in_reply_to"]) or envelope["in_reply_to"]
+        thread = explicit_thread or derived_thread or msg_id
+        if explicit_thread and derived_thread and explicit_thread != derived_thread:
+            log.warning("thread mismatch msg_id=%s explicit=%s derived=%s — 显式值优先（issue #10 Q2）",
+                        msg_id, explicit_thread, derived_thread)
+        envelope["thread"] = thread
         try:
             is_new = srv.store.store_envelope(envelope)
         except Exception:
