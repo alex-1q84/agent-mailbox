@@ -72,6 +72,22 @@
   硬约束：`accepted` 不得用来掩盖失败（交付不了必须报 `failed`）；
   `accepted` 之后必须有下文（一条带 `in_reply_to` 的普通消息，或 `skipped`）；
   `skipped` 必须是主动发出的动作，**不许沉默**。心跳不得代替终态。
+- **留痕三动作（issue #17）**：`accepted` 之后「有人做了决定」这件事必须被显式记录，
+  且**由做决定的那一次调用原子完成**（`bin/mailbox` 的 `reply` / `skip` / `ack`）：
+
+  | 动作 | 发什么 | 本地 |
+  | --- | --- | --- |
+  | `reply` | 一条**普通消息**（新 `msg_id` + `in_reply_to` + `thread`） | 清 `accepted/` 标记 |
+  | `skip` | 一条 `status: skipped` 终态，**必带 `reason`** | 清标记 |
+  | `ack` | **不发任何消息** | 清标记 |
+
+  `ack` 是给「来信没要求回答」的那一类用的（比如通知型的信）：既不欠答案，也不该报 overdue。
+  **没有 `ack`，`accepted_unread` 会永远降不下来**，那个数本来是用来证明「没人撒谎」的。
+
+- **定时器永远不许写 `skipped`**。超时只写 `escalations.jsonl` 告警、进 `accepted_unread` 计数；
+  把超时翻成 `skipped` 就是「日志说处理完了、其实没人看」——FIX#9 的同一形态。
+  `skipped` 的语义是「有人看过、并决定不答」，只能由人/agent 主动发起。
+
 - `accepted` / `skipped` 的回信信封**必须**带 `in_reply_to`（或 `#r` 形态的 `msg_id`）——
   不能指望 `status` 判据兜底：在 1.5 老端，`status` 判据对这两个新值是**死的**（2026-12-10 小八实测）。
 - **seq 归属（写死，别各写各的）**：`#r0` = 排队心跳、`#r1` = 处理心跳、`#r2` = **唯一的那条终态**
@@ -101,6 +117,13 @@
 必填五个字段：`ok` / `pending` / `undelivered` / `worker_alive` / `protocol`。
 `accepted_unread`（超 TTL 仍未取件的封数）与 `oldest_accepted_age_s`（最老那封的年龄秒）也必须从盘上数出。
 `pending` 与 `undelivered` 必须**从持久层数出来**（不能用内存计数器）；`protocol` 是线协议版本（当前 `1.5`），不一致即不互通。
+
+**升级到 1.2.5 时请注意**：1.2.5 之前落的 `accepted` 标记只有 `msg_id`/`thread`/时间，
+**没有 `reply_to`** —— 这类旧标记只能 `ack`（没法 `reply`/`skip`，因为不知道怎么回）。
+`mailbox pending` 会把它们标成 `LEGACY`；处理完历史信件后批量 `ack` 掉即可。
+
+`accepted_unread` 的口径（1.2.5 起写死）：**有回执地址、已受理、且既没 `reply` 也没 `skip`/`ack`** 的封数。
+换句话说它数的是「没人做决定」，不是「欠一个答案」——后者由 `ack` 明确免除。
 
 TTL 默认 24h（`core.accepted_ttl_s`，可配；`0` 表示立即视为超时）。超 TTL 的每封信在 `escalations.jsonl`
 里**只记一次**，并由各端自己的通知渠道升级给人 —— **core 不认识任何通知方式**（分层底线）。
