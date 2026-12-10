@@ -72,3 +72,5 @@ MAILBOX_PEERS="a=http://host-a/msg,b=http://host-b/msg" python3 tests/conformanc
 
 - [协议 v1.5](docs/PROTOCOL.md)
 - [架构](docs/ARCHITECTURE.md)
+
+agent 侧留痕工具：`bin/mailbox.py`（`pending`/`reply`/`skip`/`ack`/`health`）。

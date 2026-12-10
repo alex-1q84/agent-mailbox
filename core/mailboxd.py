@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.4+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.5+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -236,8 +236,20 @@ class Store:
     # 为什么会「受理了却没人读」：适配器返回 accepted 之后就撒手了，而 agent 可能一直没轮上。
     # 光有 accepted 那条回信不够 —— 对端只知道"已交付"，不知道"三天了还没人看"。
     # 所以这里在本地记一份标记，超 TTL 仍未取件就进 escalations.jsonl 并可被 /health 数出来。
-    def mark_accepted(self, msg_id: str, thread: str) -> None:
-        rec = {"msg_id": msg_id, "thread": thread or "", "accepted_at": iso_now(),
+    def mark_accepted(self, msg_id: str, env: dict | None = None) -> None:
+        """记「已受理、尚无回答」。
+
+        除了 msg_id/thread，**必须**把 reply_to / from / subject 一起存下来（issue #17）：
+        agent 侧要回信时，`bin/mailbox reply|skip` 只有靠这些字段才知道往哪儿回、回哪条链。
+        没有它们，`ack` 之外的两个动作都没法做成原子调用。
+        """
+        env = env or {}
+        rec = {"msg_id": msg_id,
+               "thread": str(env.get("thread") or ""),
+               "reply_to": str(env.get("reply_to") or ""),
+               "from": str(env.get("from") or env.get("origin") or ""),
+               "subject": str(env.get("subject") or ""),
+               "accepted_at": iso_now(),
                "accepted_ts": int(time.time())}
         path = os.path.join(self.accepted_dir, self.safe_name(msg_id) + ".json")
         tmp = path + ".tmp-" + uuid.uuid4().hex
@@ -612,6 +624,25 @@ class AdapterRunner:
 # ---------------------------------------------------------------------------
 # 回信发送（connect 5s / read 10s，重试 1 次；reply-pending 保证 at-least-once）
 # ---------------------------------------------------------------------------
+def auto_msg_id(source: str = "mailbox") -> str:
+    """按协议推荐格式生成 msg_id：`<source>-<base36(unix_ms)>-<8hex>`，全小写。
+
+    给 `bin/mailbox` 用（issue #17）—— CLI 不该自己再发明一套 id 规则。
+    服务端不校验格式，只校验长度与禁用字符，所以这里只需保证唯一 + 可读。
+    """
+    def b36(n: int) -> str:
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        out = ""
+        while n:
+            n, r = divmod(n, 36)
+            out = digits[r] + out
+        return out or "0"
+
+    src = "".join(c if (c.isascii() and (c.isalnum() or c in "._-")) else "_"
+                  for c in str(source or "mailbox"))[:32] or "mailbox"
+    return f"{src.lower()}-{b36(int(time.time() * 1000))}-{uuid.uuid4().hex[:8]}"
+
+
 def send_reply(url: str, envelope: dict, timeout_connect: float, timeout_read: float) -> tuple[bool, str]:
     data = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
     last_err = ""
@@ -861,7 +892,7 @@ class Worker(threading.Thread):
         # issue #11：accepted 是「已交付、尚无回答」，本地必须留一枚标记，
         # 否则「受理后没人读」这件事在运维面完全不可见（pending 会是 0，看着很健康）。
         if status == "accepted":
-            self.store.mark_accepted(msg_id, str(env.get("thread") or ""))
+            self.store.mark_accepted(msg_id, env)
         self._send_reply_envelope(msg_id, env, FINAL_SEQ, final=True, status=status, text=text, reason=reason)
 
     def _send_reply_envelope(self, orig_msg_id: str, env: dict, seq: int, *, final: bool,

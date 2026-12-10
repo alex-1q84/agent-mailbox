@@ -103,6 +103,28 @@ class SystemAdapter(Protocol):
 tail -n 5 <data_dir>/replies.jsonl | jq -r '"\(._received_at)  \(.from)  \(.msg_id)"'
 ```
 
+## agent 侧：`bin/mailbox`（留痕三动作）
+
+`client` 适配器只负责「把信交给 agent」，交完就返回 `accepted`。**之后谁做决定、在哪里留痕**，
+由 agent 自己用这个 CLI 完成 —— 这是 issue #17 补的那一刀：
+
+```bash
+mailbox pending [--json]                  # 哪些信还没下文（含 overdue 标记）
+mailbox reply --msg-id <id> [--text T]    # 回答：新 msg_id + in_reply_to + thread
+mailbox skip  --msg-id <id> --reason R    # 决定不答：发 status=skipped 终态
+mailbox ack   --msg-id <id>               # 已读、无需答复：只清标记，不发消息
+mailbox health                            # 转发本端 /health
+```
+
+数据来源是 `accepted/<safe>.json` 标记，所以标记里**必须**存 `reply_to / thread / from / subject`
+（否则 CLI 不知道怎么回、回哪条链）。`--text`/`--reason` 省略时读 stdin，避免长文本撞 `ARG_MAX`。
+
+三条铁律：
+
+1. 适配器**永不**自动写 `skipped`（那会让「没人看」伪装成「已处理」）；
+2. 超时只告警（`escalations.jsonl`），不翻成任何终态；
+3. `ack` 与 `skip` 的区别是语义，不是形式：`ack` = 不需要答，`skip` = 决定不答。
+
 ## 配置（一份文件，三段）
 
 ```json
