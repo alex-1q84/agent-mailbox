@@ -578,6 +578,10 @@ def validate_message(body: dict) -> tuple[dict | None, tuple[int, dict] | None]:
             return None, (400, {"ok": False, "code": "bad_final"})
     if "seq" in body:
         v = body["seq"]
+        if isinstance(v, str) and v.strip().isdigit():
+            # 数字字符串容忍一次：shell/curl 拼 JSON 时很容易把 "0" 当字符串发过来，
+            # 这不影响语义（"0" 就是 0），没必要为它拒掉整封信。
+            v = int(v.strip())
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             return None, (400, {"ok": False, "code": "bad_seq"})
         fields["seq"] = v
