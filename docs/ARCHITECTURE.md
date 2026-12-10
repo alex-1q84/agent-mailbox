@@ -44,6 +44,19 @@ class ClientAdapter(Protocol):
              不得阻塞心跳、不得持 core 的锁。"""
 ```
 
+### 参考实现：`client.nanobot`（小八端，2026-12-10）
+
+nanobot 的 gateway 有一个 WebSocket 通道（`127.0.0.1:8765`），本仓的实现把它当**门铃**用：
+
+1. 完整信封落盘 `~/.nanobot/mail/<safe>.json`（目录 0700 / 文件 0600），索引 `index.jsonl` **不含正文**；
+2. 只往 WS 发一帧**门铃**：`{msg_id, thread, from, subject}` + 来源标注（「不是你的主人海」）；
+3. **连接必须常驻**：发完即 close 会把 agent 的 turn 掐死（实测：保持连接 35s turn 正常跑完；发完即断，
+   会话里只有 user 消息、没有任何 assistant 输出）。所以适配器持有进程级连接 + 守线线程（ping→pong、断线重连）；
+4. WS 失败只 WARNING、仍返回 `accepted` —— 内容已在盘上，门铃没响只是通知慢半拍。
+
+信任边界：伪造 WS 帧的人**只能让 agent「去看一眼」**，他无权写 0600 目录，注入不了内容。
+自测 `tests/test_client_nanobot.py`（假 gateway 抓帧，必须**解掩码**后再判正文是否泄漏）。
+
 ### SystemAdapter
 
 ```python
