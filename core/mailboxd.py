@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.6+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.7+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量

@@ -133,6 +133,26 @@ mailbox health                            # 转发本端 /health
 | `LEGACY` | 1.2.5 前的旧标记，没有 `reply_to` | 只能 `ack` |
 | `-` | 刚受理，还在 TTL 内 | 不进 `accepted_unread`  |
 
+## 部署：改完怎么重启（三端各一份写法）
+
+**别在 agent 的任务里重启它自己依赖的服务。** agent 的进程活在 mailboxd 的 cgroup / launchd job 里，
+`restart` / `kickstart -k` 会把整个 job SIGTERM，正在跑的那轮连同输出一起没了
+（2026-12-10 小八因此拿了三次 `pi 退出码 143`）。
+
+| 平台 | 正确写法 |
+| --- | --- |
+| systemd（Linux） | `systemd-run --user --collect --on-active=3 systemctl --user restart <unit>` —— 瞬时单元不在原 cgroup 里 |
+| launchd（macOS） | `launchctl submit -l deferred-restart -- /bin/sh -c 'sleep 3; launchctl kickstart -k gui/$(id -u)/<label>'` —— `submit` 建独立 transient job |
+| 都不行时 | 交给外部执行（人 / 另一台机器 / 另一个 agent） |
+
+**`nohup … &` 没用**：子进程还在同一个进程组/job 里，照样被连带。这条是 小玛 实测的。
+
+## 发布纪律
+
+**任何代码改动都要升版本号，哪怕只是回归修复。** 2026-12-10 就吃过一次：`267aaff` 与 `0d0491e`
+（后者修了前者引入的 C4 回归）都自报 `agent-mailbox/1.2.6+p1.5`，靠 `/health` 分不出谁是谁。
+`version` 是唯一能远程确认「你到底跑的是哪份代码」的字段，别为了省一轮升级把它省掉。
+
 ## 配置（一份文件，三段）
 
 ```json
