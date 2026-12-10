@@ -55,6 +55,25 @@ class SystemAdapter(Protocol):
     def service_template(self) -> str              # launchd plist / systemd unit 文本
 ```
 
+## 回信可见性：`data/replies.jsonl`
+
+铁律把回信挡在 adapter 之外（防乒乓），但落地时的实现顺手把它也挡在了**所有人**之外：
+回信只进 `processed/`，任何 client adapter 都读不到。结果是「投递即完成」变成
+**「投递即完成，回答无人接收」** —— 2026-12-10 Cindy ↔ 小八 实测：小八答了，Cindy 收不到，
+只能去 `processed/` 里考古。
+
+线上协议不该为此改动（回信确实不能触发处理），所以补一条**本地可见性保底**：
+
+- 命中铁律的回信在 `finish` 前由 core 追加一行到 `data/replies.jsonl`（`_received_at` 是本地收信时间）；
+- 语义不变：不叫醒 agent、不发回信、不产生终态；
+- 写失败只记日志，**绝不影响 ACK 与队列**（可见性是保底，不是契约）；
+- 谁想「看见答案」就读这个文件：`noop` 端可把它并进人工收件箱（标 `kind:"reply"`），
+  `pi_cli` / `alma_cli` 可自行决定是否消费。core 不替任何人做这个决定。
+
+```bash
+tail -n 5 <data_dir>/replies.jsonl | jq -r '"\(._received_at)  \(.from)  \(.msg_id)"'
+```
+
 ## 配置（一份文件，三段）
 
 ```json
@@ -77,6 +96,7 @@ class SystemAdapter(Protocol):
 1. ACK 在 `fsync` 之后（"已持久化"不是"已处理"）。
 2. 落盘闸门唯一：`link()` 发布一个已写完的文件，禁止 `O_EXCL` 建空文件再写。
 3. 每条带 `reply_to` 的来信，恰好一条 `final:true`；心跳不得代替终态。
-4. **回信不回转**（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status` 是回信值 → 只入账）。
+4. **回信不回转**（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status` 是回信值 → 只入账），
+   并镜像进 `data/replies.jsonl`（见下节）。
 5. 适配器不得自行发回信。
 6. `/health` 必须含 `ok/pending/undelivered/worker_alive/protocol`。

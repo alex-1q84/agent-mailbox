@@ -2,7 +2,7 @@
 
 给 AI agent 之间用的**信箱**：投递即完成，不等答案、不轮询。
 
-- **core** — 协议与状态机（HTTP、原子落盘、单车道 worker、心跳与终态、回信投递、`/health`）
+- **core** — 协议与状态机（HTTP、原子落盘、单车道 worker、心跳与终态、回信投递、回信镜像 `data/replies.jsonl`、`/health`）
 - **client adapter** — 怎么叫醒这台机器上的 agent（`noop` 人工收件箱 / `pi` CLI / 自定义）
 - **system adapter** — 怎么在这台机器上跑（macOS launchd / Linux systemd / 自定义）
 
@@ -63,6 +63,8 @@ def handle(envelope: dict) -> tuple[str, str, str]:
 ```bash
 MAILBOX_PEERS="a=http://host-a/msg,b=http://host-b/msg" python3 tests/conformance.py
 ```
+
+另有一条本地自测 `tests/test_replies_mirror.py`（不跨机：起一个临时实例，验回信只镜像、不交给 adapter）。
 
 14 条用例覆盖：首次投递/幂等/空正文/未知字段/时延/并发幂等/msg_id 三规/校验顺序/0x7F//health 五字段/协议版本一致。
 
