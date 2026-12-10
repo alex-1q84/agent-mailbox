@@ -160,5 +160,7 @@ mailbox health                            # 转发本端 /health
 5. 适配器不得自行发回信。
 6. `/health` 必须含 `ok/pending/undelivered/worker_alive/protocol`；
    实现 `accepted` 的版本还应暴露 `accepted_unread` / `oldest_accepted_age_s`（从 `accepted/` 目录数出）。
-7. **受理不等于回答**：适配器返回 `accepted` 时必须落一枚本地标记（`accepted/`），
+7. **信封字段保真**：`origin` / `via` / `reason` / `final` / `seq` 必须原样透传（含类型）。
+   把「谁最初说的」和「这是不是终态」丢掉，等于让下游去猜——那是 FIX#9 的另一种形态。
+8. **受理不等于回答**：适配器返回 `accepted` 时必须落一枚本地标记（`accepted/`），
    收到带 `in_reply_to` 的回答时清掉；超 TTL 记 `escalations.jsonl` 一次并由各端自己升级到人。
