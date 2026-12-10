@@ -69,6 +69,10 @@ class SystemAdapter(Protocol):
 - 写失败只记日志，**绝不影响 ACK 与队列**（可见性是保底，不是契约）；
 - 谁想「看见答案」就读这个文件：`noop` 端可把它并进人工收件箱（标 `kind:"reply"`），
   `pi_cli` / `alma_cli` 可自行决定是否消费。core 不替任何人做这个决定。
+- **读取方按 `msg_id` 去重**：崩溃在「镜像已写、`processed/` 未落」之间时，重启会重投这条回信
+  （at-least-once），镜像因此可能多一行。重复可接受、丢失不可接受，这是顺序有意为之。
+- **文件无上限**，只有追加。回信频率天然低；真到量大时由运维人工归档，轮转不做进 core
+  （那会把换文件边界推给每个读取方）。
 
 ```bash
 tail -n 5 <data_dir>/replies.jsonl | jq -r '"\(._received_at)  \(.from)  \(.msg_id)"'
