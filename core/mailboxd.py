@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.5+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.6+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -549,13 +549,38 @@ def validate_message(body: dict) -> tuple[dict | None, tuple[int, dict] | None]:
     #     （实测见 Cindy 侧 mailboxd.stderr.log 里 #r1#r1#r1… 疯长）。
     #   * subject/source 是宿主无关的信封语义，适配器要用；丢了等于每次投递都掉信息。
     fields = {"msg_id": msg_id, "text": t}
-    for k in ("reply_to", "from", "ts", "in_reply_to", "subject", "source", "status", "thread"):
+    # issue #14：origin / via / reason 也是信封语义的一部分，之前被白名单丢掉，
+    # 导致「门铃里 origun=-」「skipped 的 reason 收不到」这类失真。
+    for k in ("reply_to", "from", "ts", "in_reply_to", "subject", "source", "status", "thread",
+              "origin", "via", "reason"):
         if k in body:
             v = body[k]
             if isinstance(v, str):
                 fields[k] = v
             elif k != "ts":
                 fields[k] = ""
+
+    # 3b) final / seq（issue #14）：类型必须保留。
+    #
+    # 之前它们在白名单外，收信端径自丢掉 —— 于是 replies.jsonl 的镜像里 final/seq 永远为空，
+    # 消费方分不清心跳与终态，只能去猜 status 的语义。这一整轮改造的目标就是「别让人去猜」。
+    #
+    # * `final` 只接受布尔（字符串 "true"/"false" 容忍一下，别做别的字符串化 ——
+    #   否则消费方还得判 `"True"`/`"true"` 两套）。
+    # * `seq` 接受非负整数（现在用 0/1/2，但别把上限写死，将来可能加档）。
+    if "final" in body:
+        v = body["final"]
+        if isinstance(v, bool):
+            fields["final"] = v
+        elif isinstance(v, str) and v.strip().lower() in ("true", "false"):
+            fields["final"] = v.strip().lower() == "true"
+        else:
+            return None, (400, {"ok": False, "code": "bad_final"})
+    if "seq" in body:
+        v = body["seq"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None, (400, {"ok": False, "code": "bad_seq"})
+        fields["seq"] = v
 
     # 4) thread（issue #10）：可选，但一旦给了就必须是合法标识符。
     #    与 msg_id 同规则（长度 + 禁用字符），避免它被当成路径或日志注入的载体。
@@ -914,6 +939,10 @@ class Worker(threading.Thread):
             "seq": seq,
             "final": final,
             "text": text,
+            # issue #14：回信也带上来源链 —— 「谁最初说的」（origin）和「经过谁」（via）。
+            # 与「消息可以转发、授权不能转发」配套：看得到 chain，才谈得上判权。
+            "origin": str(env.get("origin") or env.get("from") or ""),
+            "via": str(env.get("via") or ""),
         }
         if reason and final:
             envelope["reason"] = reason
@@ -1106,7 +1135,17 @@ class Handler(BaseHTTPRequestHandler):
             "subject": fields.get("subject") or "",
             "source": fields.get("source") or "",
             "status": fields.get("status") or "",
+            # issue #14：来源链与理由必须原样进信封，否则下游（门铃/镜像/运维）
+            # 看不到「谁转来的」「为什么跳过」。
+            "origin": fields.get("origin") or "",
+            "via": fields.get("via") or "",
+            "reason": fields.get("reason") or "",
         }
+        # final / seq 只在真的给了的时候写，免得给普通来信伪造出「我是终态」的假象
+        if "final" in fields:
+            envelope["final"] = fields["final"]
+        if "seq" in fields:
+            envelope["seq"] = fields["seq"]
 
         # 裸 status 校验（issue #11）：带已知终态/心跳 status，却既没有 in_reply_to、
         # msg_id 也不含 `#r` —— 这是一封「自称是回信、却不知道在回什么」的信。

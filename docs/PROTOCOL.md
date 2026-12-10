@@ -11,7 +11,9 @@
 | `msg_id` | 是 | 客户端生成；1–128 字符；不得含 `/` `\`、控制字符（0x00–0x1F、0x7F） |
 | `text` | 是 | 非空字符串（strip 后） |
 | `reply_to` | 否 | 回信投递地址；缺省则该信不产生回信。**不得指向接收方自己**——实现应告警并按「无地址」处理 |
-| `from` / `origin` | 否 | 发信人；`via` 记中转 |
+| `from` | 否 | 发信人（这一跳） |
+| `origin` | 否 | **最初发话的人/agent**（可能是「海」）。多跳时保持不变，便于判授权 |
+| `via` | 否 | 中转链，逐跳追加（如 `xiaoba>alma`） |
 | `subject` | 否 | 主题 |
 | `in_reply_to` | 否 | 若为回信，填被回消息的 `msg_id` |
 | `thread` | 否 | **会话链标识**（issue #10）。缺省时收信端必须推导：有 `in_reply_to` 就继承父信，否则等于自己的 `msg_id`。与 `msg_id` 同规则（1–128，无 `/` `\` 与控制字符）。**不参与 `seen/` 去重键** |
@@ -41,6 +43,8 @@
 | `payload_too_large` | 413 | 超过 body 上限（默认 256 KiB） |
 | `method_not_allowed` | 405 | 非 POST（回 JSON，不回 HTML） |
 | `bad_thread` | 400 | `thread` 超长或含禁用字符 |
+| `bad_final` | 400 | `final` 既不是布尔、也不是 `"true"`/`"false"` 字符串 |
+| `bad_seq` | 400 | `seq` 不是非负整数（布尔不算整数） |
 | `bad_status_without_ref` | 400 | 带已知 `status`，却既无 `in_reply_to`、`msg_id` 也不含 `#r` —— 「自称是回信却不知道在回什么」 |
 
 ## 落盘（唯一原子闸门，顺序写死）
@@ -98,6 +102,11 @@
 - **同 `msg_id` 但内容不同 = 撞号**：收信端保留先到的那份，把后来的存进 `undelivered/`
   （`reason: duplicate_msg_id_conflict`）、打 WARNING，并在 ACK 里带 `conflict: true`。
   重投**完全相同**的内容仍按正常重试静默返回 `duplicate`。
+- **回信信封必须保留的字段（issue #14）**：`status`、`seq`（非负整数）、`final`（布尔）、
+  `reason`（`failed`/`skipped` 必填）、`origin`/`via`（来源链）、`thread`、`in_reply_to`。
+  这些字段之前被收信端的白名单丢掉，导致 `replies.jsonl` 的镜像里 `final`/`seq` 永远为空、
+  `skipped` 的 `reason` 收不到、门铃里 `origin=-` —— **消费方只能去猜，而这一整轮改造的目标就是别让人猜**。
+  收信端必须按上表校验类型并把它们原样带入信封。
 - 回信信封：`msg_id = "<原 msg_id>#r<seq>"`，`in_reply_to = 原 msg_id`，连接 5s / 读 10s，重试 1 次；失败落 `undelivered/` 并计数。
 - **回信不回转**：命中任一判据（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status ∈ {replied,failed,still_working,delivery_failed}`）→ 只入账，不处理，不产生终态。漏判 = 无限乒乓。
 
