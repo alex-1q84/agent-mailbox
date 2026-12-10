@@ -186,6 +186,21 @@ def main() -> int:
         check("6 对照：无 status 的正文放行",
               code == 200 and body.get("ack") == "stored", f"{code} {body}")
 
+        # 6b) 同 msg_id 但内容不同 → conflict:true + 存进 undelivered（小玛补充）
+        code, body = post(url, {"msg_id": "th-c1", "text": "第一版"})
+        check("6b 首投 200", code == 200 and body.get("ack") == "stored", f"{code} {body}")
+        code, body = post(url, {"msg_id": "th-c1", "text": "第一版"})
+        check("6b 同内容重投 → duplicate 且无 conflict",
+              code == 200 and body.get("ack") == "duplicate" and not body.get("conflict"),
+              f"{code} {body}")
+        code, body = post(url, {"msg_id": "th-c1", "text": "第二版（内容变了）"})
+        check("6b 同 msg_id 不同内容 → conflict:true",
+              code == 200 and body.get("ack") == "duplicate" and body.get("conflict") is True,
+              f"{code} {body}")
+        undeliv = os.listdir(os.path.join(tmp, "undelivered"))
+        check("6b 撞号的那份进了 undelivered/",
+              any(n.startswith("th-c1") for n in undeliv), str(undeliv))
+
         # 7) 出站回信信封里必须带 thread（对端靠它选会话）
         decoy = Decoy()
         code, body = post(url, {"msg_id": "th-9", "text": "带 thread 的一封",

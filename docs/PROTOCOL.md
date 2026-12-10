@@ -74,6 +74,14 @@
   `skipped` 必须是主动发出的动作，**不许沉默**。心跳不得代替终态。
 - `accepted` / `skipped` 的回信信封**必须**带 `in_reply_to`（或 `#r` 形态的 `msg_id`）——
   不能指望 `status` 判据兜底：在 1.5 老端，`status` 判据对这两个新值是**死的**（2026-12-10 小八实测）。
+- **seq 归属（写死，别各写各的）**：`#r0` = 排队心跳、`#r1` = 处理心跳、`#r2` = **唯一的那条终态**
+  （`replied` / `failed` / `accepted` / `skipped` 都占 `#r2`）。
+  **`accepted` 之后真正的答案必须是一条新消息**（新的 `msg_id` + `in_reply_to = 原信`），
+  **禁止复用 `#r<seq>`** —— 复用会被对端当成重复投递，答案静默丢失
+  （2026-12-10 小玛探针实测：`accepted` 占掉 seq 后，真答案复用同一 `msg_id` 只拿到 `ack=duplicate`）。
+- **同 `msg_id` 但内容不同 = 撞号**：收信端保留先到的那份，把后来的存进 `undelivered/`
+  （`reason: duplicate_msg_id_conflict`）、打 WARNING，并在 ACK 里带 `conflict: true`。
+  重投**完全相同**的内容仍按正常重试静默返回 `duplicate`。
 - 回信信封：`msg_id = "<原 msg_id>#r<seq>"`，`in_reply_to = 原 msg_id`，连接 5s / 读 10s，重试 1 次；失败落 `undelivered/` 并计数。
 - **回信不回转**：命中任一判据（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status ∈ {replied,failed,still_working,delivery_failed}`）→ 只入账，不处理，不产生终态。漏判 = 无限乒乓。
 

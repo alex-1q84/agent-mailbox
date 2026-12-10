@@ -216,6 +216,16 @@ class Store:
         except FileNotFoundError:
             pass
 
+    def load_seen(self, msg_id: str) -> dict:
+        """读回已落盘的那份信封（`seen/` 墓碑）。查不到返回空 dict。"""
+        path = os.path.join(self.seen, self.safe_name(msg_id) + ".json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
     # -- 会话链（issue #10）-----------------------------------------------------
     def lookup_thread(self, msg_id: str) -> str:
         """查某条已收消息的 thread。用于「回信继承父信 thread」的推导。
@@ -955,6 +965,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"ok": False, "code": "internal_error"})
             return
 
+        # 同 msg_id 但内容不同 = 真正的撞号（小玛 2026-12-10 探针里踩到的坑：
+        # accepted 占掉一个 seq 后，真答案若复用同一个 msg_id，会被 ack=duplicate
+        # 静默吞掉，replies.jsonl 里只剩 accepted 那行）。
+        # 重投同样的内容是正常重试，安静返回 duplicate；内容变了就必须喊出来。
+        conflict = False
+        if not is_new:
+            prev = srv.store.load_seen(msg_id)
+            if prev and (str(prev.get("text") or "") != envelope["text"]
+                         or str(prev.get("status") or "") != envelope["status"]):
+                conflict = True
+                log.warning("duplicate msg_id with DIFFERENT content msg_id=%s "
+                            "(kept the first one; new payload saved under undelivered/)", msg_id)
+                try:
+                    srv.store.save_undelivered(msg_id, envelope, "duplicate_msg_id_conflict")
+                except Exception:
+                    log.exception("save_undelivered failed for conflict %s", msg_id)
+
         elapsed = int((time.monotonic() - t0) * 1000)
         ack = "stored" if is_new else "duplicate"
         self._json(200, {
@@ -965,6 +992,7 @@ class Handler(BaseHTTPRequestHandler):
             "msg_id": msg_id,
             "state": "queued",
             "elapsedMs": elapsed,
+            **({"conflict": True} if conflict else {}),
         })
         if is_new:
             srv.worker._wakeup.set()          # 立刻唤醒 worker 认领

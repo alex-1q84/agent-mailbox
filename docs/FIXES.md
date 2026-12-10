@@ -113,3 +113,17 @@ worker 正忙，它在 `spool/` 里躺了 90 秒；`heartbeat_s` 一到，`queue
 正确：收信端在落盘前拒收 —— `400 bad_status_without_ref`。
 这种信封在任何版本的协议里都没有合法语义，所以「更严」不会破坏互通。
 验收：`tests/test_thread_field.py` 第 6 组（含两条对照：带 `in_reply_to` 的必须放行、无 status 的正文必须放行）。
+
+## FIX#13 同 msg_id 不同内容被静默当成重试
+
+`duplicate` 的语义是「同一封信又到了一次」，可它同时也吞掉了「**同一个 msg_id 被另一条消息复用**」。
+终态扩到 `accepted` 之后这个坑变得会咬人：`accepted` 占掉一个 seq，真答案若复用同一 `msg_id`，
+对端只回 `ack=duplicate`，答案**静默消失**，`replies.jsonl` 里只剩 `accepted` 那行
+（2026-12-10 小玛探针实测）。
+
+正确：重投**完全相同**的内容 = 正常重试，安静返回 `duplicate`；
+`msg_id` 相同但 `text` 或 `status` 变了 = **撞号** → 保留先到的那份，后来者存 `undelivered/`
+（`reason: duplicate_msg_id_conflict`）、打 WARNING、ACK 里带 `conflict: true`。
+再配一条协议规则：`accepted` 之后的真答案必须是**新 msg_id**，禁止复用 `#r<seq>`。
+
+验收：`tests/test_thread_field.py` 第 6b 组（同内容重投不得报 conflict；换内容必须报且落盘）。
