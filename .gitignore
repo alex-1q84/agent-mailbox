@@ -7,3 +7,9 @@ human-inbox.jsonl
 __pycache__/
 *.pyc
 .venv/
+# 验完就冒出来的构建残留（跑 pip install -e . / uv 会生成）
+uv.lock
+*.egg-info/
+.pytest_cache/
+build/
+dist/
