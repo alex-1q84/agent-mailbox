@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.0+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.1+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -114,6 +114,7 @@ class Store:
         self.seen = os.path.join(data_dir, "seen")
         self.processed = os.path.join(data_dir, "processed")
         self.undelivered = os.path.join(data_dir, "undelivered")
+        self.replies_path = os.path.join(data_dir, "replies.jsonl")
         for d in (self.spool, self.inflight, self.seen, self.processed, self.undelivered):
             os.makedirs(d, exist_ok=True)
 
@@ -202,6 +203,28 @@ class Store:
             os.rename(inflight_path, dst)
         except FileNotFoundError:
             pass
+
+    # -- 回信可见性 --------------------------------------------------------------
+    def append_reply(self, envelope: dict) -> None:
+        """把「回信」追加到 replies.jsonl（人/agent 可读的镜像）。
+
+        铁律要求回信不处理、不产生终态（防乒乓），但落地时也把它从 adapter 面前
+        拿走了：回信只进 processed/，任何 client adapter 都读不到 → 「投递即完成」
+        变成「回答无人接收」（2026-12-10 Cindy ↔ 小八 实测）。
+
+        这里只做可见性，不改语义：不叫醒 agent、不发回信、不产生终态。
+        仅追加一行并 fsync；写失败只记日志，绝不影响 ACK 与队列。
+        """
+        rec = dict(envelope)
+        rec["_received_at"] = iso_now()
+        try:
+            with open(self.replies_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            log.exception("failed to mirror reply into replies.jsonl msg_id=%s",
+                          envelope.get("msg_id"))
 
     def release_all_inflight(self) -> int:
         """启动时：inflight/* 全部移回 spool（at-least-once）。"""
@@ -486,9 +509,13 @@ class Worker(threading.Thread):
         # 为什么三条都要：实测三种形态都出现过。上游还漏了第 1 条能不能用 ——
         # 它把 in_reply_to 从白名单里丢了（见 validate_message 的 FIX#1），
         # 于是判据 1 永远是空的，全靠 2/3 兜着。
+        #
+        # 但「不处理」不等于「看不见」：只进 processed/ 等于把答案藏起来，任何
+        # client adapter 都读不到。所以先把回信镜像到 replies.jsonl 再 finish。
         if is_reply_envelope(env):
             log.info("recorded reply (no re-processing) msg_id=%s in_reply_to=%s status=%s",
                      msg_id, env.get("in_reply_to"), env.get("status") or "-")
+            self.store.append_reply(env)
             self.store.finish(inflight_path)
             self._current = None
             self.last_beat = time.monotonic()
