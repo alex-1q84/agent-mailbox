@@ -58,7 +58,7 @@
 - 终态：每条带 `reply_to` 的来信**恰好一条** `final:true`（`replied` 或 `failed`）。心跳不得代替终态。
 - 回信信封：`msg_id = "<原 msg_id>#r<seq>"`，`in_reply_to = 原 msg_id`，连接 5s / 读 10s，重试 1 次；失败落 `undelivered/` 并计数。
 - **回信不回转**：命中任一判据（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status ∈ {replied,failed,still_working,delivery_failed}`）→ 只入账，不处理，不产生终态。漏判 = 无限乒乓。
-- **可见性保底**：命中铁律的回信必须镜像到 `data/replies.jsonl`（一行一条，带 `_received_at`）。它仍然不交给 adapter、不产生终态；镜像只是让人/agent 读得到答案——否则「回信不回转」会连带把「回答」也挡掉。
+- **可见性保底**：命中铁律的回信必须镜像到 `data/replies.jsonl`（一行一条，带 `_received_at`）。它仍然不交给 adapter、不产生终态；镜像只是让人/agent 读得到答案——否则「回信不回转」会连带把「回答」也挡掉。读取方按 `msg_id` 去重、读到坏行跳过（崩溃重投可能重复一行或留半行），文件只追加、无上限。
 
 ## GET /health
 
