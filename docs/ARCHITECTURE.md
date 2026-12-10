@@ -125,6 +125,14 @@ mailbox health                            # 转发本端 /health
 2. 超时只告警（`escalations.jsonl`），不翻成任何终态；
 3. `ack` 与 `skip` 的区别是语义，不是形式：`ack` = 不需要答，`skip` = 决定不答。
 
+`mailbox pending` 的三种标注与 `/health` 的关系（1.2.5，避免两个口径打架）：
+
+| 标注 | 含义 | 与 `/health` |
+| --- | --- | --- |
+| `OVERDUE` | 超过 TTL 仍未做决定 | **等于** `accepted_unread` 的逐条展开 |
+| `LEGACY` | 1.2.5 前的旧标记，没有 `reply_to` | 只能 `ack` |
+| `-` | 刚受理，还在 TTL 内 | 不进 `accepted_unread`  |
+
 ## 配置（一份文件，三段）
 
 ```json

@@ -198,6 +198,34 @@ def main() -> int:
         time.sleep(0.8)
         check("7 ack 不发任何消息", len(decoy.got) == before, f"{before} → {len(decoy.got)}")
 
+        # ---------- --config 两种位置都要能用（小八 实测的坑） ----------
+        code1, out1 = cli(cfg_path, "pending", "--json")     # 子命令前
+        p2 = subprocess.run([sys.executable, CLI, "pending", "--config", cfg_path, "--json"],
+                            capture_output=True, text=True, timeout=60)   # 子命令后
+        check("10 --config 放子命令后面也能用",
+              p2.returncode == 0 and '"ok"' in p2.stdout, f"exit={p2.returncode} {p2.stderr[:160]}")
+        check("10 两种位置结果一致", code1 == 0 and p2.returncode == 0)
+
+        # ---------- 旧标记（1.2.5 之前没有 reply_to）要标 LEGACY ----------
+        legacy_id = "legacy-marker-1"
+        legacy_path = os.path.join(data_dir, "accepted", store.safe_name(legacy_id) + ".json")
+        os.makedirs(os.path.dirname(legacy_path), exist_ok=True)
+        with open(legacy_path, "w", encoding="utf-8") as f:
+            json.dump({"msg_id": legacy_id, "thread": "old", "accepted_at": "2026-12-01T00:00:00Z",
+                       "accepted_ts": int(time.time()) - 90000}, f)
+        code, out = cli(cfg_path, "pending", "--json")
+        rows = {r["msg_id"]: r for r in (json.loads(out)["pending"] if code == 0 else [])}
+        check("11 旧标记被标成 legacy", rows.get(legacy_id, {}).get("legacy") is True,
+              str(rows.get(legacy_id))[:200])
+        check("11 旧标记也算 overdue（超 TTL）", rows.get(legacy_id, {}).get("overdue") is True)
+        code, out = cli(cfg_path, "pending")
+        check("11 明文输出里能看到 LEGACY", "LEGACY" in out, out[:300])
+        code, out = cli(cfg_path, "reply", "--msg-id", legacy_id, "--text", "x")
+        check("11 旧标记 reply 会拒（exit 3，且不动标记）",
+              code == 3 and os.path.exists(legacy_path), f"exit={code} {out[:160]}")
+        code, out = cli(cfg_path, "ack", "--msg-id", legacy_id)
+        check("11 旧标记可以 ack 掉", code == 0 and not os.path.exists(legacy_path), out[:160])
+
         # ---------- 边界 ----------
         code, out = cli(cfg_path, "reply", "--msg-id", "不存在的信", "--text", "x")
         check("8 对未知 msg_id 的 reply 拒（exit 2）", code == 2, f"{code} {out[:160]}")

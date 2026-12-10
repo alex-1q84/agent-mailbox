@@ -77,6 +77,9 @@ def cmd_pending(cfg: dict, args) -> int:
             "age_s": age,
             "overdue": age > ttl,
             "escalated": bool(rec.get("escalated_at")),
+            # 1.2.5 之前的标记只有 msg_id/thread/时间，没有 reply_to：
+            # 那种标记**没法 reply/skip**（不知道怎么回、回哪条链），只能 ack 掉。
+            "legacy": not bool(rec.get("reply_to")),
         })
     rows.sort(key=lambda r: r.get("accepted_at") or "")
     if args.json:
@@ -86,10 +89,20 @@ def cmd_pending(cfg: dict, args) -> int:
         print("没有等待处理的信。")
         return 0
     for r in rows:
-        flag = "OVERDUE" if r["overdue"] else "       "
-        print(f"{flag}  {r['msg_id']:<44}  thread={r['thread'][:20]:<20} "
-              f"from={r['from'][:16]:<16} age={r['age_s']}s  {r['subject'][:30]}")
-    print(f"\n共 {len(rows)} 封。回答用 reply，决定不答用 skip --reason，不需要答用 ack。")
+        flags = []
+        if r["overdue"]:
+            flags.append("OVERDUE")
+        if r["legacy"]:
+            flags.append("LEGACY")
+        flag = ",".join(flags) or "-"
+        print(f"{flag:<14} {r['msg_id']:<44}  thread={r['thread'][:18]:<18} "
+              f"from={r['from'][:14]:<14} age={r['age_s']}s  {r['subject'][:26]}")
+    over = sum(1 for r in rows if r["overdue"])
+    legacy = sum(1 for r in rows if r["legacy"])
+    print(f"\n共 {len(rows)} 封，其中 OVERDUE {over} 封（= /health 的 accepted_unread，超 TTL 未处理）。")
+    if legacy:
+        print(f"LEGACY {legacy} 封是 1.2.5 之前的旧标记（没有 reply_to）：只能 ack，没法 reply/skip。")
+    print("回答用 reply，决定不答用 skip --reason，不需要答用 ack。")
     return 0
 
 
@@ -202,30 +215,35 @@ def cmd_health(cfg: dict, args) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mailbox", description="agent 侧的原子留痕工具（issue #17）")
     ap.add_argument("--config", "-c", help="config.json 路径（默认 ./config.json 或 $MAILBOX_CONFIG）")
+    # `-c` 在子命令后面也要能用（小八 2026-12-10 实测：`mailbox pending -c PATH` 原来会 unrecognized）。
+    # 用一个 SUPPRESS 默认值的父 parser：子命令没给就不覆盖顶层已解析的值。
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", "-c", default=argparse.SUPPRESS,
+                        help="config.json 路径（放子命令前后都可以）")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("pending", help="列出还没有下文的信")
+    p = sub.add_parser("pending", parents=[common], help="列出还没有下文的信")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_pending)
 
-    p = sub.add_parser("reply", help="回答一封信（新 msg_id + in_reply_to + thread）")
+    p = sub.add_parser("reply", parents=[common], help="回答一封信（新 msg_id + in_reply_to + thread）")
     p.add_argument("--msg-id", required=True)
     p.add_argument("--text", help="回复正文；省略则读 stdin")
     p.add_argument("--new-msg-id", help="自定义新 msg_id（默认自动生成）")
     p.set_defaults(fn=cmd_reply)
 
-    p = sub.add_parser("skip", help="决定不答（发 status=skipped，必带 reason）")
+    p = sub.add_parser("skip", parents=[common], help="决定不答（发 status=skipped，必带 reason）")
     p.add_argument("--msg-id", required=True)
     p.add_argument("--reason", help="为什么跳过；省略则读 stdin")
     p.add_argument("--text", help="附带说明；默认「已读，决定不回答。」")
     p.add_argument("--new-msg-id")
     p.set_defaults(fn=cmd_skip)
 
-    p = sub.add_parser("ack", help="已读、无需答复（只清标记，不发消息）")
+    p = sub.add_parser("ack", parents=[common], help="已读、无需答复（只清标记，不发消息）")
     p.add_argument("--msg-id", required=True)
     p.set_defaults(fn=cmd_ack)
 
-    p = sub.add_parser("health", help="转发本端 /health")
+    p = sub.add_parser("health", parents=[common], help="转发本端 /health")
     p.set_defaults(fn=cmd_health)
 
     args = ap.parse_args(argv)

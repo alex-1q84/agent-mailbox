@@ -118,6 +118,10 @@
 `accepted_unread`（超 TTL 仍未取件的封数）与 `oldest_accepted_age_s`（最老那封的年龄秒）也必须从盘上数出。
 `pending` 与 `undelivered` 必须**从持久层数出来**（不能用内存计数器）；`protocol` 是线协议版本（当前 `1.5`），不一致即不互通。
 
+**升级到 1.2.5 时请注意**：1.2.5 之前落的 `accepted` 标记只有 `msg_id`/`thread`/时间，
+**没有 `reply_to`** —— 这类旧标记只能 `ack`（没法 `reply`/`skip`，因为不知道怎么回）。
+`mailbox pending` 会把它们标成 `LEGACY`；处理完历史信件后批量 `ack` 掉即可。
+
 `accepted_unread` 的口径（1.2.5 起写死）：**有回执地址、已受理、且既没 `reply` 也没 `skip`/`ack`** 的封数。
 换句话说它数的是「没人做决定」，不是「欠一个答案」——后者由 `ack` 明确免除。
 
