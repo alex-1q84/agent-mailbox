@@ -659,8 +659,17 @@ class Worker(threading.Thread):
 
     def run(self) -> None:
         log.info("worker started")
+        _last_sweep = 0.0
         while not self._stop_evt.is_set():
             self.last_beat = time.monotonic()
+            # issue #11：定期扫一遍「受理了但迟迟没人取件」的信。
+            # 放在 worker 节拍里而不是 /health 里 —— GET 不该有副作用。
+            if time.monotonic() - _last_sweep >= self.cfg["worker_beat_s"]:
+                _last_sweep = time.monotonic()
+                try:
+                    self._sweep_accepted()
+                except Exception:
+                    log.exception("sweep_accepted failed")
             item = self.store.claim()
             if item is None:
                 # 队列空：按 worker_beat_s 醒来刷新心跳
@@ -763,6 +772,24 @@ class Worker(threading.Thread):
         t = threading.Thread(target=tick, name="worker-beat", daemon=True)
         t.start()
         return stop
+
+    def _sweep_accepted(self) -> None:
+        """超 TTL 仍未被取件的 accepted → 写 escalations.jsonl（每封一次）。
+
+        **只留痕、不推送**：怎么通知到人是各端自己的事（system 适配器 / LaunchAgent / timer），
+        core 不认识任何通知方式 —— 这是分层底线。
+        """
+        raw = self.cfg.get("accepted_ttl_s")
+        ttl = ACCEPTED_TTL_S if raw is None else float(raw)
+        now = int(time.time())
+        for rec in self.store.iter_accepted():
+            if rec.get("escalated_at"):
+                continue
+            age = now - int(rec.get("accepted_ts") or 0)
+            if age > ttl:
+                if self.store.escalate(rec, ttl):
+                    log.error("accepted but unread for %ds (ttl=%ds) msg_id=%s — 已记 escalations.jsonl",
+                              age, int(ttl), rec.get("msg_id"))
 
     def queued_heartbeat(self, msg_id: str, env: dict) -> None:
         """已 ack、还没被认领时也要出声（seq=0，只发一次）。

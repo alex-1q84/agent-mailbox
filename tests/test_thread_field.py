@@ -224,6 +224,20 @@ def main() -> int:
         check("8 /health oldest_accepted_age_s >= 0", isinstance(h.get("oldest_accepted_age_s"), int),
               str(h.get("oldest_accepted_age_s")))
 
+        # 8e) TTL 升级：超时未取件必须落 escalations.jsonl，且每封只记一次
+        esc = os.path.join(tmp, "escalations.jsonl")
+        got = wait_for(lambda: os.path.exists(esc) and [l for l in open(esc) if "ac-1" in l], timeout=10)
+        check("8e 超时未取件写进 escalations.jsonl", bool(got), f"exists={os.path.exists(esc)}")
+        if got:
+            rec = json.loads(got[0])
+            check("8e 升级记录带 age_s / ttl_s / msg_id",
+                  all(k in rec for k in ("age_s", "ttl_s", "msg_id", "escalated_at")),
+                  json.dumps(rec, ensure_ascii=False)[:200])
+        n1 = len([l for l in open(esc)]) if os.path.exists(esc) else 0
+        time.sleep(2.0)   # 再等一个扫期
+        n2 = len([l for l in open(esc)]) if os.path.exists(esc) else 0
+        check("8e 同一封不会被重复升级", n1 == n2, f"{n1} -> {n2}")
+
         # 有人回了这条信 → 标记应被清掉（它不再是「悬着没下文」）
         code, body = post(url, {"msg_id": "ac-2", "text": "对 ac-1 的回答", "in_reply_to": "ac-1"})
         check("8 回答被接收", code == 200, f"{code} {body}")
