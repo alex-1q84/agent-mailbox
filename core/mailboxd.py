@@ -327,6 +327,19 @@ def iso_now() -> str:
 # ---------------------------------------------------------------------------
 # 校验（L1 契约：顺序固定 msg_id -> text -> 其余）
 # ---------------------------------------------------------------------------
+def _self_reply_to(raw, own_base: str) -> str:
+    """回信地址校验：只认 http(s)，且**不能指向本端自己**。
+
+    指向自己时返回空串（= 没有回信地址，终态只留在本地 + undelivered 计数），
+    否则每条来信都会给自己回 2 封，把串行 worker 的队列越堵越长。
+    """
+    url = _http_url(raw)
+    if url and own_base and url.rstrip("/") == str(own_base).rstrip("/"):
+        log.warning("incoming reply_to points at self (%s); treating as no reply address", url)
+        return ""
+    return url
+
+
 def is_reply_envelope(env: dict) -> bool:
     """L1 铁律：这封信是不是「对某条来信的回答」。三条判据任一命中即是。
 
@@ -607,16 +620,21 @@ class Worker(threading.Thread):
         的那条「每条来信必有终态」直接失效），自己的 /msg 还会被自家回信淹没。
         一致性用例只验 ack，所以 13/13 全绿也发现不了。
         """
-        url = (dest_url or envelope.get("reply_to") or "").strip()
+        # 目的地址**只**认调用方传进来的 dest_url（= 来信信封的 reply_to）。
+        # 绝不能回落到 envelope["reply_to"] —— 那是回信信封自己的地址（本端 reply_base），
+        # 一回落就是「回信寄给自己」，而且没有地址的来信也会被送进自家队列（23:12 实测）。
+        url = (dest_url or "").strip()
+        if not url:
+            # 「从来没有回信地址」≠「回信投不出去」。前者不进 undelivered —— 否则
+            # 每封没带 reply_to 的来信都会在 /health 上堆一条假深度，运维面又开始撒谎。
+            log.info("no reply_to, terminal kept locally msg_id=%s status=%s",
+                     msg_id, envelope.get("status"))
+            return
         # at-least-once 只对**终态**有意义：心跳重投没有任何价值，还可能在重启时
         # 往死地址再投一遍、再落一条 undelivered（2026-12-02 21:23 实测）。
         if envelope.get("final"):
             # 目的地址一起存进标记，否则重启补偿又会按信封里的 reply_to 寄回自己（FIX#7 第二处）
             self.store.mark_reply_pending(msg_id, {**envelope, "_dest": url})
-        if not url:
-            self.store.save_undelivered(msg_id, envelope, "no reply_to")
-            self.store.clear_reply_pending(msg_id)
-            return
         ok, err = send_reply(url, envelope, REPLY_SEND_CONNECT_S, REPLY_SEND_READ_S)
         if ok:
             self.store.clear_reply_pending(msg_id)
@@ -821,7 +839,11 @@ class Handler(BaseHTTPRequestHandler):
             "text": fields["text"],
             # FIX#7 配套：没有回信地址就是没有，**不能**拿自己的 reply_base 顶上。
             # 顶上去的后果是"给对端回信"变成"给自己回信"，对端永远等不到终态。
-            "reply_to": _http_url(fields.get("reply_to")),
+            # FIX#10：reply_to 指向**本端自己**时按「没有回信地址」处理。
+            # 给自己回信永远没有意义，但代价很大：每条来信会额外产生 2 条回信
+            # （seq:0 心跳 + seq:2 终态）又投回本队列。worker 是单线程串行 dispatch，
+            # 一次 14 条用例就会让队列涨到 3 倍、排十几分钟（2026-12-02 23:08 实测 34 条积压）。
+            "reply_to": _self_reply_to(fields.get("reply_to"), srv.cfg["reply_base"]),
             "from": fields.get("from") or "external",
             "ts": fields.get("ts") or iso_now(),
             "received_at": iso_now(),
