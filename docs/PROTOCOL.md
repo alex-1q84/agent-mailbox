@@ -99,7 +99,11 @@
 ## GET /health
 
 必填五个字段：`ok` / `pending` / `undelivered` / `worker_alive` / `protocol`。
+`accepted_unread`（超 TTL 仍未取件的封数）与 `oldest_accepted_age_s`（最老那封的年龄秒）也必须从盘上数出。
 `pending` 与 `undelivered` 必须**从持久层数出来**（不能用内存计数器）；`protocol` 是线协议版本（当前 `1.5`），不一致即不互通。
+
+TTL 默认 24h（`core.accepted_ttl_s`，可配；`0` 表示立即视为超时）。超 TTL 的每封信在 `escalations.jsonl`
+里**只记一次**，并由各端自己的通知渠道升级给人 —— **core 不认识任何通知方式**（分层底线）。
 
 `undelivered` 的口径只算**「给了地址但投不出去」**。从来没带 `reply_to` 的来信不计数——终态留在本地即可，
 否则每封无地址来信都会在 /health 上堆一条假深度，运维面又开始撒谎。

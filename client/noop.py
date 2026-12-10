@@ -27,7 +27,9 @@ def handle(envelope: dict) -> tuple[str, str, str]:
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    return ("replied",
+    # 返回 accepted 而不是 replied：这是**投递确认**，不是回答。
+    # 用 replied 是假完成——对端会以为已经拿到答案（2026-12-10 小玛 指出，issue #11）。
+    return ("accepted",
             f"已存入人工收件箱（来自 {sender}{('，主题：' + subject) if subject else ''}）。"
-            f"人工回复会另发一条带 in_reply_to=\"{msg_id}\" 的消息；本条只是投递确认。",
+            f"这是投递确认、不是回答；人工回复会另发一条带 in_reply_to=\"{msg_id}\" 的消息。",
             "")

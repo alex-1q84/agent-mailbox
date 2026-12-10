@@ -111,6 +111,8 @@ def main() -> int:
         "reply_base": url,
         "max_body_bytes": 262144, "heartbeat_s": 60, "worker_beat_s": 1,
         "adapter_timeout_s": 30, "data_dir": tmp, "adapter": "client.noop:handle",
+        # ttl=0：让「超时未取件」立刻成立，便于断言 /health 的两个计数
+        "accepted_ttl_s": 0,
     }
     srv = core.build_and_start(cfg)
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.2},
@@ -200,6 +202,32 @@ def main() -> int:
         undeliv = os.listdir(os.path.join(tmp, "undelivered"))
         check("6b 撞号的那份进了 undelivered/",
               any(n.startswith("th-c1") for n in undeliv), str(undeliv))
+
+        # 8) accepted 的「留痕」：标记 + /health 计数 + 回答后清标记（issue #11）
+        decoy2 = Decoy()
+        code, body = post(url, {"msg_id": "ac-1", "text": "会被受理的一封",
+                                "reply_to": decoy2.url})
+        check("8 受理类来信 200", code == 200, f"{code} {body}")
+        wait_for(lambda: [d for d in decoy2.got if d.get("in_reply_to") == "ac-1" and d.get("final")])
+        fin = [d for d in decoy2.got if d.get("in_reply_to") == "ac-1" and d.get("final")]
+        check("8 终态是 accepted（不是 replied）",
+              bool(fin) and fin[0].get("status") == "accepted",
+              json.dumps(fin[0], ensure_ascii=False)[:200] if fin else "")
+        marker = os.path.join(tmp, "accepted", store.safe_name("ac-1") + ".json")
+        check("8 本地留了 accepted 标记", os.path.exists(marker), marker)
+
+        time.sleep(1.1)   # ttl=0，等一秒让「年龄 > ttl」成立
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+            h = json.loads(r.read().decode())
+        check("8 /health 暴露 accepted_unread", "accepted_unread" in h, json.dumps(h, ensure_ascii=False))
+        check("8 /health accepted_unread >= 1（ttl=0）", h.get("accepted_unread", 0) >= 1, str(h.get("accepted_unread")))
+        check("8 /health oldest_accepted_age_s >= 0", isinstance(h.get("oldest_accepted_age_s"), int),
+              str(h.get("oldest_accepted_age_s")))
+
+        # 有人回了这条信 → 标记应被清掉（它不再是「悬着没下文」）
+        code, body = post(url, {"msg_id": "ac-2", "text": "对 ac-1 的回答", "in_reply_to": "ac-1"})
+        check("8 回答被接收", code == 200, f"{code} {body}")
+        check("8 标记被清掉", not os.path.exists(marker), marker)
 
         # 7) 出站回信信封里必须带 thread（对端靠它选会话）
         decoy = Decoy()

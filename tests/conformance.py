@@ -71,8 +71,17 @@ def run(name: str, url: str) -> dict:
         "pass": code == 200 and body.get("ack") == "stored" and body.get("delivered") is True,
     }
 
-    # C2 幂等：同 msg_id 再投 → 200 + ack=duplicate（不是错误码）
-    code, body, ms, err = post(url, {"msg_id": mid, "text": "重复投递。", "from": "conformance"})
+    # C2 幂等：同 msg_id、**完全相同的内容**再投 → 200 + ack=duplicate（不是错误码）
+    #
+    # 内容必须与 C1 一字不差：1.2.3 起「同 msg_id 但内容不同」会被判为撞号（conflict/Duplicate），
+    # 那是另一种故障，不属于幂等用例。重试的语义就是"同一封信又到了一次"。
+    code, body, ms, err = post(url, {"msg_id": mid, "text": "一致性测试，请忽略。",
+                                     "from": "conformance", "origin": "Cindy",
+                                     "reply_to": REPLY_TO, "subject": "conformance"})
+    out["checks"]["C2b 重试不得误报撞号"] = {
+        "code": code, "conflict": body.get("conflict"),
+        "pass": code == 200 and not body.get("conflict"),
+    }
     out["checks"]["C2 幂等 duplicate"] = {
         "code": code, "ack": body.get("ack"), "duplicate": body.get("duplicate"),
         "ms": ms, "pass": code == 200 and body.get("ack") == "duplicate",
