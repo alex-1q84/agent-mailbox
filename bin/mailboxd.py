@@ -16,7 +16,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 CORE_KEYS = ("bind", "port", "self_name", "reply_base", "max_body_bytes",
-             "heartbeat_s", "worker_beat_s", "adapter_timeout_s")
+             "heartbeat_s", "worker_beat_s", "adapter_timeout_s", "accepted_ttl_s")
 
 
 def _load(path: str) -> dict:

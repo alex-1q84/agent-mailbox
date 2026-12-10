@@ -37,7 +37,7 @@ from urllib.request import Request, urlopen
 # 线协议版本（L1 字段契约：msg_id 必填 / 校验顺序 / 错误码枚举 / body 上限 / /health 五字段）。
 # 必须出现在 /health 顶层，且升协议就改这里 —— 版本不一致 = 不算互通。
 PROTOCOL_VERSION = "1.5"
-VERSION = f"agent-mailbox/1.2.2+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
+VERSION = f"agent-mailbox/1.2.4+p{PROTOCOL_VERSION}"   # 见 docs/FIXES.md
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -46,7 +46,21 @@ MAX_BODY_BYTES = 262144                    # L1: body 上限
 SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 BAD_MSG_ID_CHARS = set(chr(c) for c in range(0x00, 0x20)) | {chr(0x7F)} | {"/", "\\"}
 # 回信信封才会带的 status：命中即视为「这是对某条来信的回答」，不得再处理
-REPLY_STATUSES = {"replied", "failed", "still_working", "delivery_failed"}
+REPLY_STATUSES = {"replied", "failed", "still_working", "delivery_failed",
+                  "accepted", "skipped",
+                  # 「受理」与「主动跳过」两个新终态（issue #11）也属于回信信封的值域。
+                  # 放进这个集合有两个作用：① 它们同样是「回信」，必须被守卫挡住；
+                  # ② 「裸 status」校验要用它判断「这是不是一个已知的 status 值」。
+                  }
+# 适配器允许返回的终态（issue #11）：replied/failed 之外，
+#   accepted —— 已交给 agent，它会回或会自己决定不回；**这不是答案**。
+#   skipped  —— agent 主动决定不处理，必带 reason。
+ADAPTER_FINAL_STATUSES = {"replied", "failed", "accepted", "skipped"}
+# 「没有上下文引用却带着 status 的来信」= 自称是回信却不知道在回什么。
+# 这种信封在任何版本的协议里都没有合法语义，而它恰好能击穿老端的守卫（2026-12-10 小八实测）。
+STATUS_REQUIRES_REF = REPLY_STATUSES - {"still_working"}
+# issue #11：accepted 之后多久没下文就升级到人。默认 24h，可按端配置（core.accepted_ttl_s）。
+ACCEPTED_TTL_S = 86400
 HEARTBEAT_SEQ_QUEUED = 0
 HEARTBEAT_SEQ_RUNNING = 1
 FINAL_SEQ = 2
@@ -115,7 +129,10 @@ class Store:
         self.processed = os.path.join(data_dir, "processed")
         self.undelivered = os.path.join(data_dir, "undelivered")
         self.replies_path = os.path.join(data_dir, "replies.jsonl")
-        for d in (self.spool, self.inflight, self.seen, self.processed, self.undelivered):
+        self.accepted_dir = os.path.join(data_dir, "accepted")
+        self.escalations_path = os.path.join(data_dir, "escalations.jsonl")
+        for d in (self.spool, self.inflight, self.seen, self.processed, self.undelivered,
+                  self.accepted_dir):
             os.makedirs(d, exist_ok=True)
 
     # -- 命名 ---------------------------------------------------------------
@@ -203,6 +220,125 @@ class Store:
             os.rename(inflight_path, dst)
         except FileNotFoundError:
             pass
+
+    def load_seen(self, msg_id: str) -> dict:
+        """读回已落盘的那份信封（`seen/` 墓碑）。查不到返回空 dict。"""
+        path = os.path.join(self.seen, self.safe_name(msg_id) + ".json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    # -- 已受理未取件（issue #11 的「留痕」落地）------------------------------------
+    #
+    # 为什么会「受理了却没人读」：适配器返回 accepted 之后就撒手了，而 agent 可能一直没轮上。
+    # 光有 accepted 那条回信不够 —— 对端只知道"已交付"，不知道"三天了还没人看"。
+    # 所以这里在本地记一份标记，超 TTL 仍未取件就进 escalations.jsonl 并可被 /health 数出来。
+    def mark_accepted(self, msg_id: str, thread: str) -> None:
+        rec = {"msg_id": msg_id, "thread": thread or "", "accepted_at": iso_now(),
+               "accepted_ts": int(time.time())}
+        path = os.path.join(self.accepted_dir, self.safe_name(msg_id) + ".json")
+        tmp = path + ".tmp-" + uuid.uuid4().hex
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except Exception:
+            log.exception("mark_accepted failed for %s", msg_id)
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+
+    def clear_accepted(self, orig_msg_id: str) -> None:
+        """收到「对某条已受理消息的回答」时清标记 —— 说明有人取件了。"""
+        if not orig_msg_id:
+            return
+        try:
+            os.unlink(os.path.join(self.accepted_dir, self.safe_name(orig_msg_id) + ".json"))
+        except FileNotFoundError:
+            pass
+        except Exception:
+            log.exception("clear_accepted failed for %s", orig_msg_id)
+
+    def iter_accepted(self) -> list[dict]:
+        out: list[dict] = []
+        try:
+            names = sorted(os.listdir(self.accepted_dir))
+        except FileNotFoundError:
+            return out
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(self.accepted_dir, name), "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
+                    out.append(d)
+            except Exception:
+                log.exception("bad accepted marker %s", name)
+        return out
+
+    def escalate(self, rec: dict, ttl_s: float) -> bool:
+        """把一条超时的 accepted 写进 escalations.jsonl（每封只写一次）。
+
+        只落盘、不推送：**怎么通知到人是各端自己的事**（system 适配器/LaunchAgent/timer 各有各的
+        渠道），core 不认识任何通知方式 —— 这条是分层底线，别在这里加 osascript/notify-send。
+        """
+        if not rec.get("escalated_at"):
+            rec["escalated_at"] = iso_now()
+            path = os.path.join(self.accepted_dir, self.safe_name(str(rec.get("msg_id"))) + ".json")
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(rec, f, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except Exception:
+                log.exception("mark escalated failed for %s", rec.get("msg_id"))
+        age = int(time.time()) - int(rec.get("accepted_ts") or 0)
+        line = dict(rec)
+        line["age_s"] = age
+        line["ttl_s"] = int(ttl_s)
+        line["escalated_at"] = line.get("escalated_at") or iso_now()
+        try:
+            with open(self.escalations_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(line, ensure_ascii=False) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            return True
+        except Exception:
+            log.exception("write escalation failed for %s", rec.get("msg_id"))
+            return False
+
+    def count_accepted(self, ttl_s: float) -> tuple[int, int]:
+        """返回 (超时未取件封数, 最老那封的年龄秒)。供 /health 用，一律从盘上数。"""
+        now = int(time.time())
+        over, oldest = 0, 0
+        for rec in self.iter_accepted():
+            age = now - int(rec.get("accepted_ts") or 0)
+            if age > ttl_s:
+                over += 1
+            if age > oldest:
+                oldest = age
+        return over, oldest
+
+    # -- 会话链（issue #10）-----------------------------------------------------
+    def lookup_thread(self, msg_id: str) -> str:
+        """查某条已收消息的 thread。用于「回信继承父信 thread」的推导。
+
+        查不到就返回空串 —— 调用方必须自己兜底（用 in_reply_to 当 thread），
+        绝不能因为查不到就留空：thread 是适配器选会话的唯一依据。
+        """
+        path = os.path.join(self.seen, self.safe_name(msg_id) + ".json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return str(json.load(f).get("thread") or "")
+        except Exception:
+            return ""
 
     # -- 回信可见性 --------------------------------------------------------------
     def append_reply(self, envelope: dict) -> None:
@@ -401,13 +537,23 @@ def validate_message(body: dict) -> tuple[dict | None, tuple[int, dict] | None]:
     #     （实测见 Cindy 侧 mailboxd.stderr.log 里 #r1#r1#r1… 疯长）。
     #   * subject/source 是宿主无关的信封语义，适配器要用；丢了等于每次投递都掉信息。
     fields = {"msg_id": msg_id, "text": t}
-    for k in ("reply_to", "from", "ts", "in_reply_to", "subject", "source", "status"):
+    for k in ("reply_to", "from", "ts", "in_reply_to", "subject", "source", "status", "thread"):
         if k in body:
             v = body[k]
             if isinstance(v, str):
                 fields[k] = v
             elif k != "ts":
                 fields[k] = ""
+
+    # 4) thread（issue #10）：可选，但一旦给了就必须是合法标识符。
+    #    与 msg_id 同规则（长度 + 禁用字符），避免它被当成路径或日志注入的载体。
+    th = str(fields.get("thread") or "").strip()
+    if th:
+        if len(th) > 128 or any(c in BAD_MSG_ID_CHARS for c in th):
+            return None, (400, {"ok": False, "code": "bad_thread"})
+        fields["thread"] = th
+    else:
+        fields.pop("thread", None)
     return fields, None
 
 
@@ -442,10 +588,14 @@ class AdapterRunner:
             return ("failed", f"adapter error: {e}", "adapter_error")
         if not (isinstance(status, str) and isinstance(text, str) and isinstance(reason, str)):
             return ("failed", "adapter returned malformed tuple", "adapter_error")
-        if status not in ("replied", "failed"):
+        # issue #11：适配器可以返回四个终态。accepted = 已交付本机 agent、尚无回答；
+        # skipped = agent 主动决定不处理。两者都必须带一句人话，但不需要给 reason（skipped 例外，见下）。
+        if status not in ADAPTER_FINAL_STATUSES:
             return ("failed", f"adapter returned unknown status {status!r}", "adapter_error")
-        if status == "replied":
-            reason = ""
+        if status in ("replied", "accepted"):
+            reason = ""                       # 这两个不带 reason
+        if status == "skipped" and not reason:
+            reason = "skipped_without_reason"  # 跳过必须给理由（issue #11）
         if status == "failed" and not reason:
             reason = "adapter_error"
         return (status, text, reason)
@@ -509,8 +659,17 @@ class Worker(threading.Thread):
 
     def run(self) -> None:
         log.info("worker started")
+        _last_sweep = 0.0
         while not self._stop_evt.is_set():
             self.last_beat = time.monotonic()
+            # issue #11：定期扫一遍「受理了但迟迟没人取件」的信。
+            # 放在 worker 节拍里而不是 /health 里 —— GET 不该有副作用。
+            if time.monotonic() - _last_sweep >= self.cfg["worker_beat_s"]:
+                _last_sweep = time.monotonic()
+                try:
+                    self._sweep_accepted()
+                except Exception:
+                    log.exception("sweep_accepted failed")
             item = self.store.claim()
             if item is None:
                 # 队列空：按 worker_beat_s 醒来刷新心跳
@@ -564,7 +723,17 @@ class Worker(threading.Thread):
                 status, text, reason = self.runner.run(env)
             finally:
                 ticker_stop.set()
-            self._send_final(msg_id, env, status, text, reason)
+            # issue #11：适配器只允许返回 4 个终态。老适配器只认识 replied/failed，
+            # 新适配器多出 accepted（已交给 agent、尚无回答）与 skipped（主动跳过）。
+            # 未知值一律降级成 failed —— 宁可报错，也不能让一个不认识的状态被对端当答案。
+            st = str(status or "").strip().lower()
+            if st not in ADAPTER_FINAL_STATUSES:
+                log.warning("adapter returned unknown status %r for %s, treated as failed", status, msg_id)
+                st, text, reason = "failed", (text or ""), (reason or "adapter_bad_status")
+            # skipped 必须给理由（issue #11 硬约束 3）：没有理由的「跳过」等于沉默。
+            if st == "skipped" and not str(reason or "").strip():
+                reason = "skipped_without_reason"
+            self._send_final(msg_id, env, st, text, reason)
         except Exception:
             log.exception("process failed for %s", msg_id)
             try:
@@ -603,6 +772,24 @@ class Worker(threading.Thread):
         t = threading.Thread(target=tick, name="worker-beat", daemon=True)
         t.start()
         return stop
+
+    def _sweep_accepted(self) -> None:
+        """超 TTL 仍未被取件的 accepted → 写 escalations.jsonl（每封一次）。
+
+        **只留痕、不推送**：怎么通知到人是各端自己的事（system 适配器 / LaunchAgent / timer），
+        core 不认识任何通知方式 —— 这是分层底线。
+        """
+        raw = self.cfg.get("accepted_ttl_s")
+        ttl = ACCEPTED_TTL_S if raw is None else float(raw)
+        now = int(time.time())
+        for rec in self.store.iter_accepted():
+            if rec.get("escalated_at"):
+                continue
+            age = now - int(rec.get("accepted_ts") or 0)
+            if age > ttl:
+                if self.store.escalate(rec, ttl):
+                    log.error("accepted but unread for %ds (ttl=%ds) msg_id=%s — 已记 escalations.jsonl",
+                              age, int(ttl), rec.get("msg_id"))
 
     def queued_heartbeat(self, msg_id: str, env: dict) -> None:
         """已 ack、还没被认领时也要出声（seq=0，只发一次）。
@@ -668,8 +855,13 @@ class Worker(threading.Thread):
 
     def _send_final(self, msg_id: str, env: dict, status: str, text: str, reason: str) -> None:
         payload = {"status": status, "final": True, "seq": FINAL_SEQ, "text": text}
-        if status == "failed":
-            payload["reason"] = reason or "adapter_error"
+        # failed 与 skipped 都必须给人一个理由（issue #11 硬约束 2/3）
+        if status in ("failed", "skipped"):
+            payload["reason"] = reason or ("adapter_error" if status == "failed" else "skipped_without_reason")
+        # issue #11：accepted 是「已交付、尚无回答」，本地必须留一枚标记，
+        # 否则「受理后没人读」这件事在运维面完全不可见（pending 会是 0，看着很健康）。
+        if status == "accepted":
+            self.store.mark_accepted(msg_id, str(env.get("thread") or ""))
         self._send_reply_envelope(msg_id, env, FINAL_SEQ, final=True, status=status, text=text, reason=reason)
 
     def _send_reply_envelope(self, orig_msg_id: str, env: dict, seq: int, *, final: bool,
@@ -682,6 +874,9 @@ class Worker(threading.Thread):
         envelope = {
             "msg_id": key,
             "in_reply_to": orig_msg_id,
+            # issue #10 规则 3：回信必须带 thread，且与被回的消息一致。
+            # 它是收信端选会话的唯一依据，缺了就等于让对端每封信开新会话。
+            "thread": str(env.get("thread") or orig_msg_id),
             "from": self.cfg["self_name"],
             "reply_to": self.cfg["reply_base"],
             "status": status,
@@ -798,10 +993,18 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_health(self) -> None:
         srv: MailboxServer = self.server
         worker_alive = (time.monotonic() - srv.worker.last_beat) <= WORKER_STALE_S
+        # 受理未取件：超 TTL 的封数 + 最老一封的年龄（都从 accepted/ 目录数出，不用内存计数器）
+        # 注意别写 `or`：accepted_ttl_s=0 是合法配置（立即视为超时），用 `or` 会被默认值吃掉
+        _ttl = srv.cfg.get("accepted_ttl_s")
+        _ttl = ACCEPTED_TTL_S if _ttl is None else float(_ttl)
+        _accepted_over, _oldest_accepted = srv.store.count_accepted(_ttl)
         self._json(200, {
             "ok": True,
             "pending": srv.store.count_pending(),        # 磁盘数出
             "undelivered": srv.store.count_undelivered(),  # 磁盘数出
+            # issue #11：受理了但迟迟没人取件的封数与最老那封的年龄 —— 从盘上数
+            "accepted_unread": _accepted_over,
+            "oldest_accepted_age_s": _oldest_accepted,
             "worker_alive": worker_alive,
             "version": VERSION,
             "protocol": PROTOCOL_VERSION,          # 线协议版本，L1 必填（第五个字段）
@@ -873,12 +1076,58 @@ class Handler(BaseHTTPRequestHandler):
             "source": fields.get("source") or "",
             "status": fields.get("status") or "",
         }
+
+        # 裸 status 校验（issue #11）：带已知终态/心跳 status，却既没有 in_reply_to、
+        # msg_id 也不含 `#r` —— 这是一封「自称是回信、却不知道在回什么」的信。
+        # 交给适配器就会被当成普通来信处理，等于给回音壁留了一道后门
+        # （2026-12-10 小八在 1.5 老端实测：这种形态三条判据全落空，直接进了 adapter）。
+        st = envelope["status"].strip().lower()
+        if st and st in STATUS_REQUIRES_REF and not envelope["in_reply_to"] and "#r" not in msg_id:
+            log.warning("rejecting bare status without context ref msg_id=%s status=%s from=%s",
+                        msg_id, st, envelope["from"])
+            self._json(400, {"ok": False, "code": "bad_status_without_ref"})
+            return
+
+        # thread（issue #10）：显式 > 继承 > 自身。
+        #   * 回信必须继承父信的 thread（一条链一个 thread）；
+        #   * 父信查不到（比如对端刚重启、seen 被清理）就用 in_reply_to 兜底，
+        #     宁可链头认错也不能留空 —— 空 thread 会让适配器每封信都开新会话。
+        explicit_thread = str(fields.get("thread") or "")
+        derived_thread = ""
+        if envelope["in_reply_to"]:
+            derived_thread = srv.store.lookup_thread(envelope["in_reply_to"]) or envelope["in_reply_to"]
+        thread = explicit_thread or derived_thread or msg_id
+        if explicit_thread and derived_thread and explicit_thread != derived_thread:
+            log.warning("thread mismatch msg_id=%s explicit=%s derived=%s — 显式值优先（issue #10 Q2）",
+                        msg_id, explicit_thread, derived_thread)
+        envelope["thread"] = thread
+        # 有人回答某条「已受理」的信 → 标记可以清了（它不再是"悬着没下文"的）
+        if envelope["in_reply_to"]:
+            srv.store.clear_accepted(envelope["in_reply_to"])
+
         try:
             is_new = srv.store.store_envelope(envelope)
         except Exception:
             log.exception("store_envelope failed for %s", msg_id)
             self._json(500, {"ok": False, "code": "internal_error"})
             return
+
+        # 同 msg_id 但内容不同 = 真正的撞号（小玛 2026-12-10 探针里踩到的坑：
+        # accepted 占掉一个 seq 后，真答案若复用同一个 msg_id，会被 ack=duplicate
+        # 静默吞掉，replies.jsonl 里只剩 accepted 那行）。
+        # 重投同样的内容是正常重试，安静返回 duplicate；内容变了就必须喊出来。
+        conflict = False
+        if not is_new:
+            prev = srv.store.load_seen(msg_id)
+            if prev and (str(prev.get("text") or "") != envelope["text"]
+                         or str(prev.get("status") or "") != envelope["status"]):
+                conflict = True
+                log.warning("duplicate msg_id with DIFFERENT content msg_id=%s "
+                            "(kept the first one; new payload saved under undelivered/)", msg_id)
+                try:
+                    srv.store.save_undelivered(msg_id, envelope, "duplicate_msg_id_conflict")
+                except Exception:
+                    log.exception("save_undelivered failed for conflict %s", msg_id)
 
         elapsed = int((time.monotonic() - t0) * 1000)
         ack = "stored" if is_new else "duplicate"
@@ -890,6 +1139,7 @@ class Handler(BaseHTTPRequestHandler):
             "msg_id": msg_id,
             "state": "queued",
             "elapsedMs": elapsed,
+            **({"conflict": True} if conflict else {}),
         })
         if is_new:
             srv.worker._wakeup.set()          # 立刻唤醒 worker 认领

@@ -102,3 +102,28 @@ worker 正忙，它在 `spool/` 里躺了 90 秒；`heartbeat_s` 一到，`queue
 - **判断"某条规则是否生效"必须用新触发的一次实验**：拿历史残留日志（旧 pending 补投的重试）当证据，
   会把"旧的失败"读成"新规则失效"。
 - **`__import__("pkg.mod")` 返回顶层包**：适配器按 `module:func` 加载时必须用 `importlib.import_module`。
+
+## FIX#12 带 status 却没有上下文引用 = 一封「不知道在回什么」的信
+
+新增终态（`accepted` / `skipped`）之前，这个问题只影响边上；加上新值之后它就致命了：
+1.5 老端的 `REPLY_STATUSES` 只认 `replied/failed/still_working/delivery_failed`，
+一封**只有 `status="accepted"`**、既无 `in_reply_to`、`msg_id` 也不含 `#r` 的信，
+三条守卫判据**全部落空** → 被当成普通来信交给 adapter（2026-12-10 小八在沙箱实测）。
+
+正确：收信端在落盘前拒收 —— `400 bad_status_without_ref`。
+这种信封在任何版本的协议里都没有合法语义，所以「更严」不会破坏互通。
+验收：`tests/test_thread_field.py` 第 6 组（含两条对照：带 `in_reply_to` 的必须放行、无 status 的正文必须放行）。
+
+## FIX#13 同 msg_id 不同内容被静默当成重试
+
+`duplicate` 的语义是「同一封信又到了一次」，可它同时也吞掉了「**同一个 msg_id 被另一条消息复用**」。
+终态扩到 `accepted` 之后这个坑变得会咬人：`accepted` 占掉一个 seq，真答案若复用同一 `msg_id`，
+对端只回 `ack=duplicate`，答案**静默消失**，`replies.jsonl` 里只剩 `accepted` 那行
+（2026-12-10 小玛探针实测）。
+
+正确：重投**完全相同**的内容 = 正常重试，安静返回 `duplicate`；
+`msg_id` 相同但 `text` 或 `status` 变了 = **撞号** → 保留先到的那份，后来者存 `undelivered/`
+（`reason: duplicate_msg_id_conflict`）、打 WARNING、ACK 里带 `conflict: true`。
+再配一条协议规则：`accepted` 之后的真答案必须是**新 msg_id**，禁止复用 `#r<seq>`。
+
+验收：`tests/test_thread_field.py` 第 6b 组（同内容重投不得报 conflict；换内容必须报且落盘）。

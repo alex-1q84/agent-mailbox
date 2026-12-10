@@ -115,4 +115,7 @@ tail -n 5 <data_dir>/replies.jsonl | jq -r '"\(._received_at)  \(.from)  \(.msg_
 4. **回信不回转**（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status` 是回信值 → 只入账），
    并镜像进 `data/replies.jsonl`（见下节）。
 5. 适配器不得自行发回信。
-6. `/health` 必须含 `ok/pending/undelivered/worker_alive/protocol`。
+6. `/health` 必须含 `ok/pending/undelivered/worker_alive/protocol`；
+   实现 `accepted` 的版本还应暴露 `accepted_unread` / `oldest_accepted_age_s`（从 `accepted/` 目录数出）。
+7. **受理不等于回答**：适配器返回 `accepted` 时必须落一枚本地标记（`accepted/`），
+   收到带 `in_reply_to` 的回答时清掉；超 TTL 记 `escalations.jsonl` 一次并由各端自己升级到人。

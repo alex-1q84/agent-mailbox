@@ -14,6 +14,7 @@
 | `from` / `origin` | 否 | 发信人；`via` 记中转 |
 | `subject` | 否 | 主题 |
 | `in_reply_to` | 否 | 若为回信，填被回消息的 `msg_id` |
+| `thread` | 否 | **会话链标识**（issue #10）。缺省时收信端必须推导：有 `in_reply_to` 就继承父信，否则等于自己的 `msg_id`。与 `msg_id` 同规则（1–128，无 `/` `\` 与控制字符）。**不参与 `seen/` 去重键** |
 
 **校验顺序固定**：`msg_id` → `text` → 其余。「缺 id 又空正文」必须报 `missing_msg_id`。
 
@@ -39,6 +40,8 @@
 | `bad_json` | 400 | 非 JSON 或不是对象 |
 | `payload_too_large` | 413 | 超过 body 上限（默认 256 KiB） |
 | `method_not_allowed` | 405 | 非 POST（回 JSON，不回 HTML） |
+| `bad_thread` | 400 | `thread` 超长或含禁用字符 |
+| `bad_status_without_ref` | 400 | 带已知 `status`，却既无 `in_reply_to`、`msg_id` 也不含 `#r` —— 「自称是回信却不知道在回什么」 |
 
 ## 落盘（唯一原子闸门，顺序写死）
 
@@ -57,7 +60,28 @@
 - 心跳只有两档、**各一条**（`(msg_id, seq)` 是去重键，写"每 N 秒循环发"会和去重键打架）：
   排队期 `seq:0`（已 ack 未认领；认领得快就根本不发）、处理期 `seq:1`（超过 `heartbeat_s` 才补）。
   长任务中途最多多一条 `seq:1`，这是已知取舍。
-- 终态：每条带 `reply_to` 的来信**恰好一条** `final:true`（`replied` 或 `failed`）。心跳不得代替终态。
+- 终态：每条带 `reply_to` 的来信**恰好一条** `final:true`。值域（issue #11）：
+
+  | status | 语义 |
+  | --- | --- |
+  | `replied` | 这是**答案** |
+  | `failed` | 没答成、不应再等；必带 `reason` |
+  | `accepted` | **已交给 agent，它会回或会自己决定不回。这不是答案。** |
+  | `skipped` | agent 主动决定不处理；必带 `reason` |
+
+  硬约束：`accepted` 不得用来掩盖失败（交付不了必须报 `failed`）；
+  `accepted` 之后必须有下文（一条带 `in_reply_to` 的普通消息，或 `skipped`）；
+  `skipped` 必须是主动发出的动作，**不许沉默**。心跳不得代替终态。
+- `accepted` / `skipped` 的回信信封**必须**带 `in_reply_to`（或 `#r` 形态的 `msg_id`）——
+  不能指望 `status` 判据兜底：在 1.5 老端，`status` 判据对这两个新值是**死的**（2026-12-10 小八实测）。
+- **seq 归属（写死，别各写各的）**：`#r0` = 排队心跳、`#r1` = 处理心跳、`#r2` = **唯一的那条终态**
+  （`replied` / `failed` / `accepted` / `skipped` 都占 `#r2`）。
+  **`accepted` 之后真正的答案必须是一条新消息**（新的 `msg_id` + `in_reply_to = 原信`），
+  **禁止复用 `#r<seq>`** —— 复用会被对端当成重复投递，答案静默丢失
+  （2026-12-10 小玛探针实测：`accepted` 占掉 seq 后，真答案复用同一 `msg_id` 只拿到 `ack=duplicate`）。
+- **同 `msg_id` 但内容不同 = 撞号**：收信端保留先到的那份，把后来的存进 `undelivered/`
+  （`reason: duplicate_msg_id_conflict`）、打 WARNING，并在 ACK 里带 `conflict: true`。
+  重投**完全相同**的内容仍按正常重试静默返回 `duplicate`。
 - 回信信封：`msg_id = "<原 msg_id>#r<seq>"`，`in_reply_to = 原 msg_id`，连接 5s / 读 10s，重试 1 次；失败落 `undelivered/` 并计数。
 - **回信不回转**：命中任一判据（`in_reply_to` 非空 / `msg_id` 含 `#r` / `status ∈ {replied,failed,still_working,delivery_failed}`）→ 只入账，不处理，不产生终态。漏判 = 无限乒乓。
 
@@ -75,7 +99,11 @@
 ## GET /health
 
 必填五个字段：`ok` / `pending` / `undelivered` / `worker_alive` / `protocol`。
+`accepted_unread`（超 TTL 仍未取件的封数）与 `oldest_accepted_age_s`（最老那封的年龄秒）也必须从盘上数出。
 `pending` 与 `undelivered` 必须**从持久层数出来**（不能用内存计数器）；`protocol` 是线协议版本（当前 `1.5`），不一致即不互通。
+
+TTL 默认 24h（`core.accepted_ttl_s`，可配；`0` 表示立即视为超时）。超 TTL 的每封信在 `escalations.jsonl`
+里**只记一次**，并由各端自己的通知渠道升级给人 —— **core 不认识任何通知方式**（分层底线）。
 
 `undelivered` 的口径只算**「给了地址但投不出去」**。从来没带 `reply_to` 的来信不计数——终态留在本地即可，
 否则每封无地址来信都会在 /health 上堆一条假深度，运维面又开始撒谎。

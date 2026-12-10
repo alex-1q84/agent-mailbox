@@ -171,7 +171,7 @@ def main() -> int:
         check("3 终态信封形态正确",
               str(env.get("msg_id", "")).endswith("#r2")
               and env.get("in_reply_to") == "sr-3"
-              and env.get("status") in ("replied", "failed"),
+              and env.get("status") in ("replied", "failed", "accepted", "skipped"),
               json.dumps(env, ensure_ascii=False)[:200])
         check("3 正常路径不产生自投", processed() - before == 1, f"processed +{processed() - before}")
 
