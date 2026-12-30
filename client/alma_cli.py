@@ -53,7 +53,7 @@ DELIVERED_KEEP = 500            # 去重表上限
 _RSEQ = re.compile(r"#r\d+$")
 _BUSY = re.compile(r"\b409\b|busy|mid-turn|locked", re.I)
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
-_SPAWN_ID = re.compile(r"\b(mx[a-z0-9]{8,})\b")
+_SPAWN_ID = re.compile(r"\b(m[a-z][a-z0-9]{8,})\b")  # Alma thread id：旧 mx…，2026-12 起出现 my…
 
 
 def _now() -> str:
