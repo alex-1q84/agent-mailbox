@@ -25,6 +25,7 @@ case "$FAKE_MODE" in
   ok)       if [ "$2" = "spawn" ]; then echo "mxnew000000000042"; else echo "✅ Started a turn in mxknown000000001"; fi ; exit 0 ;;
   ok_send)  echo "✅ Started a turn in mxknown000000001 with magpie:auto/x"; exit 0 ;;
   ok_spawn) echo "mxnew000000000042"; exit 0 ;;
+  ok_my_spawn) echo "my9wrt943lms0hdwqp3"; exit 0 ;;
   fail)     echo "boom: server unreachable" >&2 ; exit 3 ;;
   busy)     echo "409 thread busy" >&2 ; exit 3 ;;
   spawnnoid) echo "done"; exit 0 ;;
@@ -186,6 +187,16 @@ def case_timeout(tmp):
     check("G8 不卡死（<6s）", dt < 6.0, f"{dt:.2f}s")
 
 
+def case_new_thread_my(tmp):
+    """2026-12-30：Alma 新 thread id 前缀从 mx… 变成 my…；spawn 已建好线程但旧正则认不出。"""
+    mod, state, log = setup(tmp, "ok_my_spawn")
+    st, text, reason = mod.handle(env_msg(msg_id="cindy-j-001", thread="cindy-thread-jjj"))
+    check("G10 my… 前缀 spawn → accepted", st == "accepted", (st, text, reason))
+    check("G10 映射落盘新人 id",
+          json.load(open(os.path.join(state, "thread-map.json")))["threads"]["cindy-thread-jjj"]["thread_id"]
+          == "my9wrt943lms0hdwqp3")
+
+
 def case_spawn_noid(tmp):
     mod, state, log = setup(tmp, "spawnnoid")
     st, text, reason = mod.handle(env_msg(msg_id="cindy-i-001", thread="cindy-thread-iii"))
@@ -195,7 +206,7 @@ def case_spawn_noid(tmp):
 
 def main():
     cases = [case_known_thread, case_new_thread, case_persist, case_dedupe,
-             case_fail, case_busy, case_prompt, case_timeout, case_spawn_noid]
+             case_fail, case_busy, case_prompt, case_timeout, case_spawn_noid, case_new_thread_my]
     for c in cases:
         tmp = tempfile.mkdtemp(prefix="alma-cli-test-")
         try:
